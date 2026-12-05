@@ -1,0 +1,939 @@
+diff --git a/engine/include/strata/core/verify.hpp b/engine/include/strata/core/verify.hpp
+index c78a852e..8f7afb00 100644
+--- a/engine/include/strata/core/verify.hpp
++++ b/engine/include/strata/core/verify.hpp
+@@ -217,6 +217,9 @@ public:
+     void set_stage(int64_t layer_begin, int64_t layer_end, const float* handoff_in, float* handoff_out) {
+         lb_ = layer_begin; le_ = layer_end; hand_in_ = handoff_in; hand_out_ = handoff_out;
+     }
++#ifdef STRATA_TUNNEL_WORKER
++    void set_tunnel_image_row(const float* device_row) { tunnel_image_row_ = device_row; }
++#endif
+     /// The rows the hand-off buffers of `set_stage` hold (0: kVerifyMaxT, the default).  More than --batch's 8 slots on a
+     /// layer split: the pipelined slot groups write their rows at hbase = group * rows-per-group, one row per slot.
+     void set_handoff_rows(int rows) { handoff_rows_ = rows; }
+@@ -664,6 +667,9 @@ private:
+     int64_t lb_ = 0, le_ = -1;           ///< set_stage: the layers this verifier runs (-1: to the last)
+     int handoff_rows_ = 0;               ///< set_handoff_rows (0: kVerifyNarrowT)
+     const float* hand_in_ = nullptr;
++#ifdef STRATA_TUNNEL_WORKER
++    const float* tunnel_image_row_ = nullptr;
++#endif
+     float* hand_out_ = nullptr;
+     uint32_t* hflag_in_h_ = nullptr;     ///< set_handoff_flags: the incoming hand-off's ready word (host / device)
+     uint32_t* hflag_in_d_ = nullptr;
+diff --git a/engine/include/strata/prefill/prefill.hpp b/engine/include/strata/prefill/prefill.hpp
+index be704dd6..4d70f312 100644
+--- a/engine/include/strata/prefill/prefill.hpp
++++ b/engine/include/strata/prefill/prefill.hpp
+@@ -291,6 +291,14 @@ public:
+     void set_stage(int64_t layer_begin, int64_t layer_end, Prefill* next) {
+         stage_lb_ = layer_begin; stage_le_ = layer_end; next_ = next;
+     }
++#ifdef STRATA_TUNNEL_WORKER
++    // A remote peer supplies the residual rows on later stages. The head exposes its rows via on_chunk.
++    void set_tunnel_stage(int64_t layer_begin, int64_t layer_end) {
++        set_stage(layer_begin, layer_end, nullptr);
++        tunnel_stage_ = true;
++    }
++    bool run_tunnel_chunk(const int64_t* tokens, int64_t n, int64_t pos0, const float* incoming, std::string& err);
++#endif
+ 
+ #ifdef STRATA_WITH_LOOP
+     /// CYCLIC LAYER SPLIT (a looped adapter with a stage boundary inside its recurrent core): `paths[s]` is stage s's
+@@ -410,6 +418,9 @@ private:
+     bool force_single_ = false, force_planned_ = false;
+     bool bind_stage_helper(int64_t T);  // binds the helper's buffers for a one-chunk prompt of T tokens
+     const float* hand_in_ = nullptr;    ///< the previous stage's rows of the chunk being read (host, pinned)
++#ifdef STRATA_TUNNEL_WORKER
++    bool tunnel_stage_ = false;
++#endif
+     /// STRATA_HANDOFF_PIPE: the previous stage's per-piece "landed in hand_in_" events (cudaEvent_t[hand_pieces_],
+     /// on its device) when it copies the chunk in pieces without a host wait; null with the one-copy hand-off
+     const void* hand_ev_ = nullptr;
+diff --git a/engine/src/core/expert_source.cpp b/engine/src/core/expert_source.cpp
+index 3afee195..24add336 100644
+--- a/engine/src/core/expert_source.cpp
++++ b/engine/src/core/expert_source.cpp
+@@ -1,4 +1,7 @@
+ // src/core/expert_source.cpp - the adapter.  See the header for the three clauses of the contract.
++#if defined(_WIN32) && defined(STRATA_TUNNEL_EXPERT_LAN)
++#include "strata_lan_experts.hpp"
++#endif
+ #include "strata/core/expert_source.hpp"
+ #include "strata/core/expert_nibble.hpp"
+ #include "strata/core/tail_skip_default.hpp"
+@@ -4015,9 +4018,22 @@ uint64_t FileExpertSource::release(int64_t layer, int64_t expert) {
+ 
+ bool FileExpertSource::pin_cache_complement(
+     const ExpertCache& cache, std::string& err, bool pin,
+-    const std::vector<std::pair<int32_t, int32_t>>& additional_gpu_pairs, int64_t lend_from_slot,
++    const std::vector<std::pair<int32_t, int32_t>>& other_gpu_pairs, int64_t lend_from_slot,
+     uint64_t headroom_bytes, uint64_t budget_bytes, const std::vector<std::pair<int32_t, int32_t>>* rank) {
+     err.clear();
++    const auto* placement = &other_gpu_pairs;
++#if defined(_WIN32) && defined(STRATA_TUNNEL_EXPERT_LAN)
++    const auto& lan = lan_e2e::client();
++    if (lan.enabled()) {
++        if (!lan.valid() || n_layers_ != lan_e2e::layers || n_expert_ != lan_e2e::experts ||
++            !pin || !other_gpu_pairs.empty() || lend_from_slot >= 0) {
++            err = "LAN expert test needs a valid manifest, pinned RAM, no other helpers and no cache borrowing";
++            return false;
++        }
++        placement = &lan.pairs();
++    }
++#endif
++    const auto& additional_gpu_pairs = *placement;
+     const auto pin_t0 = std::chrono::steady_clock::now();
+     if (base_ == nullptr) { err = "FileExpertSource: open the mapped experts before pinning a complement"; return false; }
+     if (complement_ready_) { err = "FileExpertSource: the cache complement is already pinned"; return false; }
+@@ -4239,6 +4255,27 @@ bool FileExpertSource::pin_cache_complement(
+         lend_from_slot = -1;
+     }
+ 
++#if defined(_WIN32) && defined(STRATA_TUNNEL_EXPERT_LAN)
++    if (lan.enabled()) {
++        size_t resident = 0;
++        for (int64_t layer = 0; layer < n_layers_; ++layer) {
++            for (int64_t expert = 0; expert < n_expert_; ++expert) {
++                const size_t index = size_t(layer) * size_t(n_expert_) + size_t(expert);
++                const bool in_ram = offsets[index] != kNoComplement;
++                const bool in_vram = cache.slot_of(layer, expert) != kNotResident;
++                const bool on_lan = lan.holds(int(layer), int(expert));
++                if (int(in_ram) + int(in_vram) + int(on_lan) != 1) {
++                    err = "LAN expert placement has an uncovered or duplicated expert";
++                    return false;
++                }
++                resident += in_ram;
++            }
++        }
++        std::fprintf(stderr, "LAN_EXPERT_COVERAGE %zu %zu %zu\n",
++                     primary_gpu_pairs.size(), resident, lan.pairs().size());
++    }
++#endif
++
+     const bool lend = lend_from_slot >= 0 && lend_from_slot < n_slots && additional_gpu_pairs.empty();
+     uint64_t budget = std::numeric_limits<uint64_t>::max();
+     if (bytes > 0 || lend) {
+@@ -5816,6 +5853,43 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
+             for (int64_t i = 0; i < n; ++i) if (d.remote[r]->owns(i)) kind[i] = 2;
+         }
+     }
++#if defined(_WIN32) && defined(STRATA_TUNNEL_EXPERT_LAN)
++    auto& lan = lan_e2e::client();
++    std::vector<float> lan_rows;
++    if (lan.enabled()) {
++        if (!lan.valid() || H != lan_e2e::width || d.lookahead != nullptr || d.remote_count != 0 || d.peer != nullptr) {
++            d.failed = true; d.fail_layer = d.layers; d.fail = "LAN experts need the Qwen row width and no overlapping expert helper";
++            return;
++        }
++        for (int64_t i = 0; i < n; ++i) {
++            if (kind[i] != -1) continue;
++            if (lan.holds(int(d.layers), ids[i])) kind[i] = 3;
++            else if (d.src->transient(d.layers, ids[i])) {
++                std::fprintf(stderr, "LAN uncovered expert: layer %lld expert %d\n", (long long) d.layers, ids[i]);
++                d.failed = true; d.fail_layer = d.layers; d.fail_expert = ids[i]; d.fail = "LAN expert test refuses SSD fallback";
++                return;
++            }
++        }
++        any_cpu = false;
++        for (int64_t i = 0; i < n; ++i)
++            if (kind[i] == -1) { any_cpu = true; break; }
++        if (std::find(kind, kind + n, 3) != kind + n) {
++            lan_rows.resize(size_t(n) * H);
++            for (int64_t t = 0; t < n_tok; ++t) {
++                int owned[kMaxWindowEntries], count = 0;
++                for (int64_t j = t * k; j < (t + 1) * k; ++j)
++                    if (kind[j] == 3) owned[count++] = int(j);
++                for (int i = 0; i < count; i += 4) {
++                    if (!lan.compute(int(d.layers), x_f + size_t(t) * H, ids, owned + i,
++                                     std::min(4, count - i), lan_rows.data())) {
++                        d.failed = true; d.fail_layer = d.layers; d.fail = "LAN expert request failed";
++                        return;
++                    }
++                }
++            }
++        }
++    }
++#endif
+     if (d.dres_check != nullptr && any_cpu) {   // STRATA_ADAPT_CHECKRES
+         bool published = false;
+         for (int64_t i = 0; i < n && !published; ++i)
+@@ -5904,6 +5978,13 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
+                 ++d.tail_skipped;
+                 continue;
+             }
++#if defined(_WIN32) && defined(STRATA_TUNNEL_EXPERT_LAN)
++            if (kind[i] == 3) {
++                std::memcpy(row, lan_rows.data() + size_t(i) * H, size_t(H) * sizeof(float));
++                ++d.offload_entries;
++                continue;
++            }
++#endif
+             if (kind[i] >= 0) {             // CUDA0, PCIe, or a remote/peer result staged into this row below
+                 if (kind[i] == 0) ++d.cache_hits;
+                 else ++d.offload_entries;                       // #588: PCIe or another GPU
+diff --git a/engine/src/core/verify.cpp b/engine/src/core/verify.cpp
+index 309004e3..c78a859b 100644
+--- a/engine/src/core/verify.cpp
++++ b/engine/src/core/verify.cpp
+@@ -1879,7 +1879,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+         else if (cyc && cvis->mprev_in == 2)
+             copy_from_mapped(R_mprev_, hin + (size_t) T * HB, (int64_t) T * HC * N, cs);
+ #endif
+-    } else if (const NativeEmbed* ne = native_embed()) {       // plan v0.3 P6: the GGUF-form table
++    }
++#ifdef STRATA_TUNNEL_WORKER
++    else if (tunnel_image_row_) {
++        broadcast_streams(tunnel_image_row_, R_, N, (int) HC, T, cs);
++    }
++#endif
++    else if (const NativeEmbed* ne = native_embed()) {       // plan v0.3 P6: the GGUF-form table
+         ne->gather_dev(tok_, T, emb_, cs);
+         broadcast_streams(emb_, R_, N, (int) HC, T, cs);
+     } else {
+diff --git a/engine/src/prefill/prefill.cpp b/engine/src/prefill/prefill.cpp
+index 1dc4cd42..4bd661bb 100644
+--- a/engine/src/prefill/prefill.cpp
++++ b/engine/src/prefill/prefill.cpp
+@@ -2509,7 +2509,11 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
+     }
+     cudaGetDevice(&m.device);
+     if (stage_le_ < 0) stage_le_ = g.n_layers;
+-    if (stage_lb_ < 0 || stage_lb_ >= stage_le_ || stage_le_ > g.n_layers || (stage_le_ < g.n_layers) != (next_ != nullptr)) {
++    bool outgoing_stage = next_ != nullptr;
++#ifdef STRATA_TUNNEL_WORKER
++    outgoing_stage |= tunnel_stage_ && stage_lb_ == 0;
++#endif
++    if (stage_lb_ < 0 || stage_lb_ >= stage_le_ || stage_le_ > g.n_layers || (stage_le_ < g.n_layers) != outgoing_stage) {
+         err = "prefill: the stage's layer range is wrong";
+         return false;
+     }
+@@ -10186,6 +10190,19 @@ bool Prefill::reserve_uploads(int64_t T) {
+     return ok;
+ }
+ 
++#ifdef STRATA_TUNNEL_WORKER
++bool Prefill::run_tunnel_chunk(const int64_t* tokens, int64_t n, int64_t pos0, const float* incoming, std::string& err) {
++    if (!tunnel_stage_ || n < 1 || n > chunk() || (incoming == nullptr) != (stage_lb_ == 0)) {
++        err = "prefill: the tunnel chunk does not match its stage";
++        return false;
++    }
++    hand_in_ = incoming;
++    const bool ok = run_impl(tokens, n, pos0, err);
++    hand_in_ = nullptr;
++    return ok;
++}
++#endif
++
+ bool Prefill::run(const int64_t* tokens, int64_t n, int64_t pos0, std::string& err) {
+ #if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
+     (void) strata::kernels::qsa_two_pass_on();   // HIP: a set STRATA_SELECT_TWO_PASS says once it is not used
+diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
+index c0ce81bf..b8b08037 100644
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -1,5 +1,8 @@
+ #include "strata/core/logit_bias.hpp"
+ #include "strata/core/tap_plan.hpp"
++#ifdef STRATA_TUNNEL_WORKER
++#include "strata_tunnel_worker.hpp"
++#endif
+ // src/program/generate.cpp - P2.S6: `strata generate`.
+ //
+ // THE DRIVER, and the first program in this project that answers a question.  Everything below it is a
+@@ -6246,6 +6249,24 @@ int main(int argc, char** argv) {
+         }
+         std::fclose(f);
+     };
++    int64_t primary_lo = 0, worker_hi = -1;
++#ifdef STRATA_TUNNEL_WORKER
++    if (const char* role = std::getenv("STRATA_TUNNEL_ROLE")) {
++        try {
++            const char* scope = std::getenv("STRATA_TUNNEL_MEMORY_SCOPE");
++            const bool carve = scope && std::strcmp(scope, "stage") == 0;
++            strata_tunnel::require(!scope || carve || std::strcmp(scope, "full") == 0, "Invalid SHM memory scope");
++            if (carve) {
++                strata_tunnel::require(native_pack && o.serve && !multi_gpu && o.batch == 0 && !o.native_dense_gguf.empty() && !o.kv_grow,
++                                       "Stage allocations need single-request native CUDA workers with fixed context");
++                const auto span = strata_tunnel::owned_layers(role, static_cast<int>(g.n_layers));
++                primary_lo = span.begin; worker_hi = span.end;
++                add_foreign(primary_lo, worker_hi, skip, false);
++                strata::core::NativeDense::set_layer_range(span.begin, span.end);
++            }
++        } catch (const std::exception& error) { std::fprintf(stderr, "strata SHM memory: %s\n", error.what()); return 1; }
++    }
++#endif
+     if (stage_trim) {
+         add_foreign(0, split_at[0], skip, o.mmap_experts);
+         strata::core::NativeDense::set_layer_range(0, (int) split_at[0]);
+@@ -8027,6 +8048,29 @@ int main(int argc, char** argv) {
+     // the experts no GPU holds over ALL the layers (with CUDA0's share alone, a copy that did not fit kept only layers
+     // 0..K-1's experts and read every later layer's from the files)
+     std::vector<std::pair<int32_t, int32_t>> profile_all;
++#ifdef STRATA_TUNNEL_WORKER
++    const char* tunnel_role = std::getenv("STRATA_TUNNEL_ROLE");
++    const char* tunnel_scope = std::getenv("STRATA_TUNNEL_CACHE_SCOPE");
++    int tunnel_lo = 0, tunnel_hi = static_cast<int>(g.n_layers);
++    bool tunnel_stage_cache = false;
++    if (tunnel_role) {
++        try {
++            const auto span = strata_tunnel::owned_layers(tunnel_role, static_cast<int>(g.n_layers));
++            tunnel_lo = span.begin;
++            tunnel_hi = span.end;
++            tunnel_stage_cache = tunnel_scope && std::strcmp(tunnel_scope, "stage") == 0;
++            strata_tunnel::require(!tunnel_scope || tunnel_stage_cache || std::strcmp(tunnel_scope, "global") == 0, "Invalid SHM cache scope");
++            if (tunnel_stage_cache) {
++                strata_tunnel::require(!multi_gpu && !profile.empty() && o.resident_budget > 0 && o.no_prefill_borrow && !o.expert_cache_per_layer && o.adapt_every >= 0 && !o.adapt_async,
++                                       "Stage cache needs a ranked profile, fixed RAM budget, one GPU, no borrowing, per-layer quotas or async swaps");
++                profile.erase(std::remove_if(profile.begin(), profile.end(), [&](const auto& pair) {
++                    return pair.first < tunnel_lo || pair.first >= tunnel_hi;
++                }), profile.end());
++                strata_tunnel::require(!profile.empty(), "The expert profile has no pairs in this worker's layer range");
++            }
++        } catch (const std::exception& error) { std::fprintf(stderr, "strata SHM cache: %s\n", error.what()); return 1; }
++    }
++#endif
+     if (multi_gpu) {
+         profile_all = profile;
+         std::vector<std::pair<int32_t, int32_t>> mine;
+@@ -8083,7 +8127,7 @@ int main(int argc, char** argv) {
+     // fixed in llama.cpp: allocation sized by the whole model instead of the device's own work.
+     {
+         const strata::core::OnDevice on0(primary_device);   // STRATA_PRIMARY_DEVICE (upstream: a literal 0)
+-        const int64_t hi0 = multi_gpu ? split_at[0] : -1;
++        const int64_t hi0 = multi_gpu ? split_at[0] : worker_hi;
+         // the elastic K/V (--kv-grow, see kvg_ensure): one GPU, the whole K/V in VRAM (no streaming), a profiled cache
+         // that can give slots up, and every expert in RAM for the CPU to compute the ones it gives up
+         {
+@@ -8103,14 +8147,20 @@ int main(int argc, char** argv) {
+             strata::core::qsa_set_kv_elastic(on, iv != nullptr && std::atoll(iv) > 0 ? std::atoll(iv) : 16384);
+             strata::core::ExpertCache::set_vmm(on);
+         }
+-        if (cudaMalloc(&sbuf, strata::core::session_bytes(g, o.max_context, K, 0, hi0)) != cudaSuccess) {
++        const uint64_t main_session_bytes = strata::core::session_bytes(g, o.max_context, K, primary_lo, hi0);
++        if (cudaMalloc(&sbuf, main_session_bytes) != cudaSuccess) {
+             std::fprintf(stderr, "strata generate: session state allocation failed\n");
+             return 1;
+         }
+-        if (strata::core::session_init(g, o.max_context, K, sbuf, ss, 0, hi0) == 0) {
++        if (strata::core::session_init(g, o.max_context, K, sbuf, ss, primary_lo, hi0) == 0) {
+             std::fprintf(stderr, "strata generate: session_init failed\n");
+             return 1;
+         }
++#ifdef STRATA_TUNNEL_WORKER
++        if (tunnel_role) std::printf("SHM_MEMORY %lld %lld %llu %llu %llu %lld %lld\n", (long long)ss.layer_lo, (long long)ss.layer_hi,
++            (unsigned long long)pool_bytes, (unsigned long long)native_dense.allocated_bytes(), (unsigned long long)main_session_bytes,
++            (long long)ss.qsa_alloc, (long long)ss.gdn_alloc);
++#endif
+         if (g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1)
+             std::fprintf(stderr, "strata generate: KV streaming: %lld of %lld cells per QSA layer in VRAM, the K/V in "
+                                  "%.2f GiB of pinned RAM\n",
+@@ -9887,12 +9937,35 @@ int main(int argc, char** argv) {
+                                  (auto_cache && post_cache_extra_b > 0 ? (size_t) post_cache_extra_b : 0);
+         size_t free_room = free_b > keep_free ? free_b - keep_free : 0;
+         const uint64_t cap = auto_cache ? (uint64_t) free_room : std::min<uint64_t>(budget, (uint64_t) free_room);
++#ifdef STRATA_TUNNEL_WORKER
++        uint32_t tunnel_gpu_experts = 0;
++        if (const char* count = tunnel_role ? std::getenv("STRATA_TUNNEL_FIXED_GPU_EXPERTS") : nullptr) {
++            try {
++                tunnel_gpu_experts = strata_tunnel::number(count);
++                strata_tunnel::require(tunnel_stage_cache && tunnel_gpu_experts > 0 &&
++                                       tunnel_gpu_experts <= profile.size(), "Invalid fixed stage GPU expert count");
++            } catch (const std::exception& error) {
++                std::fprintf(stderr, "strata SHM cache: %s\n", error.what());
++                return 1;
++            }
++        }
++#endif
+         for (const auto& pr : profile) {
++#ifdef STRATA_TUNNEL_WORKER
++            if (tunnel_gpu_experts && sized_slots.size() == tunnel_gpu_experts) break;
++#endif
+             const uint64_t b = (uint64_t) strata::core::ExpertCache::slot_stride((int64_t) nib::slot_bytes(pr.first), slot_guard);
+             if (used + b > cap) break;
+             used += b;
+             sized_slots.push_back((int64_t) nib::slot_bytes(pr.first));
+         }
++#ifdef STRATA_TUNNEL_WORKER
++        if (tunnel_gpu_experts && sized_slots.size() != tunnel_gpu_experts) {
++            std::fprintf(stderr, "strata SHM cache: fixed profile needs %u GPU experts; only %zu fit the VRAM budget\n",
++                         tunnel_gpu_experts, sized_slots.size());
++            return 1;
++        }
++#endif
+         // #831: the sized-slots loop walks the profile's pairs, so the profile's length is the ceiling; an explicit
+         // --expert-cache above it used to be cut with no word.  A warning only (what is allocated does not change).
+         if (!auto_cache && o.expert_cache > 0 && sized_slots.size() == profile.size() && (size_t) o.expert_cache > profile.size())
+@@ -13408,6 +13481,18 @@ int main(int argc, char** argv) {
+         // point into the drafter's expert block.  The room's LAYOUT is a start-up property - it costs nothing to
+         // hold (no allocation, no VRAM: the slots ARE the drafter's bytes) - and a prompt takes it by moving that
+         // path's ring count (set_ring_room_active), so any later rebuild here re-carves it the same way.
++#ifdef STRATA_TUNNEL_WORKER
++        uint32_t tunnel_prefill_rows = 0;
++        if (const char* rows = std::getenv("STRATA_TUNNEL_PREFILL_ROWS")) {
++            tunnel_prefill_rows = strata_tunnel::number(rows);
++            if (!std::getenv("STRATA_TUNNEL_RESIDENT") || tunnel_prefill_rows < 2 || tunnel_prefill_rows > strata_tunnel::max_prefill) {
++                std::fprintf(stderr, "strata SHM worker: invalid resident prompt batch size\n");
++                return 1;
++            }
++            const auto span = strata_tunnel::owned_layers(strata_tunnel::setting("STRATA_TUNNEL_ROLE").c_str(), (int) g.n_layers);
++            sp.set_tunnel_stage(span.begin, span.end);
++        }
++#endif
+         strata::prefill::Prefill* room_path = nullptr;
+         auto init_prompt_paths = [&]() -> int {   // 0: ready; 1: failed (err set); 2: failed with "do not fit"
+             room_path = nullptr;
+@@ -13521,6 +13606,15 @@ int main(int argc, char** argv) {
+         }
+         mem_mark("before the prompt path init");
+         for (;;) {
++#ifdef STRATA_TUNNEL_WORKER
++            if (tunnel_role) {
++                if (multi_gpu || any_loan || o.batch > 0 || peer.valid()) {
++                    std::fprintf(stderr, "SHM workers require their own prompt buffers and no local helper\n");
++                    return 1;
++                }
++                if (!tunnel_prefill_rows) break;
++            }
++#endif
+             const int r = init_prompt_paths();
+             if (r == 0) break;
+             int64_t next = 0;
+@@ -13966,6 +14060,536 @@ int main(int argc, char** argv) {
+             // the setters reach the later stages; the pipeline never chains run/commit
+             for (int st = 0; st + 1 < n_stages; ++st) stage_ver_p(st, 1).set_next(&stage_ver_p(st + 1, 1), &split_drive_b);
+         }
++#ifdef STRATA_TUNNEL_WORKER
++        if (const char* role = std::getenv("STRATA_TUNNEL_ROLE")) {
++            try {
++                const bool dflash = std::getenv("STRATA_TUNNEL_DRAFT_TAPS") != nullptr;
++                const bool mtp_draft = std::getenv("STRATA_TUNNEL_DRAFT_MTP") != nullptr;
++                const bool speculate = dflash || mtp_draft;
++                const bool head = std::strcmp(role, "head") == 0;
++                const bool resident = std::getenv("STRATA_TUNNEL_RESIDENT") != nullptr;
++                const char* grid_file = std::getenv("STRATA_TUNNEL_VISION_GRID");
++                const char* embeddings_file = std::getenv("STRATA_TUNNEL_VISION_EMBEDDINGS");
++                strata_tunnel::require(resident ? o.vision && !mtp_draft && !grid_file && !embeddings_file :
++                                       o.vision == (grid_file != nullptr) && (!grid_file || (!speculate && head == (embeddings_file != nullptr))),
++                                       "Tunnel vision requires a position grid on both stages and embeddings only on the head");
++                strata_tunnel::VisionPrompt vision;
++                std::unique_ptr<float, decltype(&cudaFree)> image_row(nullptr, cudaFree);
++                if (grid_file) {
++                    vision.load(grid_file, embeddings_file, static_cast<size_t>(g.n_embd), mrope_host);
++                    strata_tunnel::require(cudaMemcpy(d_mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t),
++                                                      cudaMemcpyHostToDevice) == cudaSuccess, "Cannot upload tunnel image positions");
++                    std::fprintf(stderr, "SHM_VISION %s positions ready\n", role);
++                }
++                if (head && (grid_file || resident)) {
++                    float* row = nullptr;
++                    strata_tunnel::require(cudaMalloc(&row, g.n_embd * sizeof(float)) == cudaSuccess,
++                                           "Cannot allocate a tunnel image row");
++                    image_row.reset(row);
++                }
++                strata_tunnel::require(n_stages == 1 && o.batch == 0 && !(dflash && mtp_draft) &&
++                    use_mtp == (mtp_draft && head) && use_df2 == (dflash && head) &&
++                    o.suffix_draft == 0 && o.lookup_chain == 0 && o.lookup_max_t == 0 &&
++                    o.pcie_frac <= 1.0 && !o.pcie_frac_auto,
++                    "SHM workers require one device, no batch or lookup, explicit --pcie-frac <= 1, and a single drafter on the head");
++                const int width = speculate ? o.spec : 1;
++                strata_tunnel::require(!speculate || (width >= 2 && width <= (int) strata_tunnel::max_window),
++                    "Speculative tunnel needs a window width from 2 to 8");
++                strata_tunnel::Worker worker(role, static_cast<uint32_t>(g.n_layers),
++                    static_cast<size_t>(strata::core::Verifier::handoff_floats(g)) * sizeof(float),
++                    static_cast<uint32_t>(o.max_context), static_cast<uint32_t>(n_vocab), width);
++                strata::core::Verifier local;
++                local.set_stage(worker.begin(), worker.end(), worker.incoming(), worker.outgoing());
++                if (speculate) local.set_handoff_rows(width);
++#if defined(STRATA_HAVE_DFLASH2)
++                std::vector<int> taps;
++                size_t head_tap_count = 0;
++                if (dflash) {
++                    taps = strata_tunnel::draft_taps(static_cast<int>(g.n_layers));
++                    const auto boundary = std::lower_bound(taps.begin(), taps.end(), static_cast<int>(head ? worker.end() : worker.begin()));
++                    head_tap_count = boundary - taps.begin();
++                    if (head) {
++                        strata_tunnel::require(taps == df2.tap_layers(), "The two stages disagree with the DFlash2 pack's taps");
++                        local.set_taps(std::vector<int>(taps.cbegin(), taps.cbegin() + head_tap_count));
++                        df2.set_max_drafts(width - 1);
++                        if (!df2.bind(wt, &native_head, df2_vocab_path(), err) || !df2.prepare(df2.landing(), err))
++                            throw std::runtime_error(err);
++                    } else {
++                        local.set_taps(std::vector<int>(taps.cbegin() + head_tap_count, taps.cend()));
++                    }
++                }
++#else
++                strata_tunnel::require(!dflash, "This build has no DFlash2");
++#endif
++                if (!local.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, std::max(2, width), err))
++                    throw std::runtime_error(err);
++                local.set_split(o.spec_split);
++                local.set_pcie_mode(o.pcie_mode == "dma" ? 0 : o.pcie_mode == "direct" ? 1 : 2);
++                local.set_head_sampling(false);
++                drive.d.plan = local.plan_sink();
++                drive.d.pcie_num = o.pcie_frac > 0.0 ? std::max(0, std::min(256, static_cast<int>(o.pcie_frac * 256.0 + 0.5))) : 0;
++                if (drive.d.pcie_num == 0 && !local.pcie_balance_on()) local.set_no_pcie_share(true);
++
++                // Per-host peer-shadowed RAM <-> VRAM adaptive expert swaps (bounded strictly to [worker.begin(), worker.end())).
++                struct TunnelAdaptState {
++                    cudaStream_t stream = nullptr;
++                    cudaEvent_t ev = nullptr;
++                    std::vector<uint8_t> pinned_pair;
++                    std::vector<std::pair<int32_t, int32_t>> pending;
++                    int64_t decode_windows = 0;
++                    uint32_t req_rounds = 0, req_swaps = 0;
++                    uint64_t req_us = 0, req_blocked_us = 0;
++                    int64_t hits0 = 0, look0 = 0, offload0 = 0, ram0 = 0, file0 = 0;
++                    uint64_t file_bytes0 = 0;
++                    ~TunnelAdaptState() {
++                        if (ev != nullptr) cudaEventDestroy(ev);
++                        if (stream != nullptr) cudaStreamDestroy(stream);
++                    }
++                } tadapt;
++                strata_tunnel::AdaptHooks adapt_hooks;
++                const int64_t stage_owned = static_cast<int64_t>(worker.end() - worker.begin()) * g.n_expert;
++                const bool adapt_enabled = o.adapt_every > 0 && o.adapt_swaps > 0 && d_res != nullptr &&
++                                           !host_res.empty() && xcache.slots() > 0 && xcache.slots() < stage_owned;
++                if (adapt_enabled) {
++                    strata_tunnel::require(
++                        cudaStreamCreateWithFlags(&tadapt.stream, cudaStreamNonBlocking) == cudaSuccess &&
++                        cudaEventCreateWithFlags(&tadapt.ev, cudaEventDisableTiming) == cudaSuccess,
++                        "Cannot create tunnel adaptive expert swap stream");
++                    drive.d.usage.assign(static_cast<size_t>(g.n_layers * g.n_expert), 0.0f);
++                    const double pin_frac = [&] {
++                        const char* pf = std::getenv("STRATA_CACHE_PIN_FRAC");
++                        if (pf != nullptr) return std::max(0.0, std::min(1.0, std::atof(pf)));
++                        return xcache.slots() * 4 < stage_owned ? 0.25 : 0.0;
++                    }();
++                    if (pin_frac > 0.0 && !profile.empty()) {
++                        const int64_t pin_n = static_cast<int64_t>(std::llround(pin_frac * static_cast<double>(xcache.slots())));
++                        if (pin_n > 0) {
++                            tadapt.pinned_pair.assign(host_res.size(), 0);
++                            int64_t pinned_ct = 0;
++                            for (size_t i = 0; i < profile.size() && pinned_ct < pin_n; ++i) {
++                                const size_t idx = static_cast<size_t>(profile[i].first) * static_cast<size_t>(g.n_expert) +
++                                                   static_cast<size_t>(profile[i].second);
++                                if (idx < host_res.size() && host_res[idx] >= 0 && tadapt.pinned_pair[idx] == 0) {
++                                    tadapt.pinned_pair[idx] = 1;
++                                    ++pinned_ct;
++                                }
++                            }
++                            std::fprintf(stderr, "strata SHM adapt (%s): pinned top %lld/%lld stage GPU experts (every=%d, swaps=%d, pcie_num=%d)\n",
++                                         role, (long long) pinned_ct, (long long) xcache.slots(), o.adapt_every, o.adapt_swaps, drive.d.pcie_num);
++                        }
++                    } else {
++                        std::fprintf(stderr, "strata SHM adapt (%s): adaptive swaps on (every=%d, swaps=%d, pcie_num=%d)\n",
++                                     role, o.adapt_every, o.adapt_swaps, drive.d.pcie_num);
++                    }
++                    adapt_hooks.settle = [&]() {
++                        if (tadapt.pending.empty()) return;
++                        const auto t0 = std::chrono::steady_clock::now();
++                        strata_tunnel::require(cudaEventSynchronize(tadapt.ev) == cudaSuccess, "Adaptive swap event sync failed");
++                        src.commit_exchanges();
++                        for (const auto& [idx, slot] : tadapt.pending) {
++                            host_res[static_cast<size_t>(idx)] = slot;
++                            srcp->release(static_cast<int64_t>(idx) / g.n_expert, static_cast<int64_t>(idx) % g.n_expert);
++                        }
++                        tadapt.pending.clear();
++                        strata_tunnel::require(res_put(d_res) == cudaSuccess, "Adaptive residency upload failed");
++                        const uint64_t dt_us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
++                            std::chrono::steady_clock::now() - t0).count());
++                        tadapt.req_us += dt_us;
++                        tadapt.req_blocked_us += dt_us;
++                    };
++                    adapt_hooks.on_peer_wait = [&]() {
++                        if (!tadapt.pending.empty()) {
++                            if (cudaEventQuery(tadapt.ev) != cudaSuccess) return;
++                            adapt_hooks.settle();
++                        }
++                        ++tadapt.decode_windows;
++                        const int iv = o.adapt_iv(tadapt.decode_windows);
++                        if (iv <= 0 || (tadapt.decode_windows % iv) != 0) return;
++                        const auto t0 = std::chrono::steady_clock::now();
++                        ++tadapt.req_rounds;
++                        struct Swap { float gain; int32_t layer, in, out; };
++                        std::vector<Swap> swaps;
++                        std::vector<std::pair<float, int32_t>> cand, vict;
++                        for (uint32_t l = worker.begin(); l < worker.end(); ++l) {
++                            cand.clear();
++                            vict.clear();
++                            float* u = drive.d.usage.data() + static_cast<size_t>(l) * static_cast<size_t>(g.n_expert);
++                            const int32_t* r = host_res.data() + static_cast<size_t>(l) * static_cast<size_t>(g.n_expert);
++                            for (int32_t e = 0; e < static_cast<int32_t>(g.n_expert); ++e) {
++                                const size_t idx = static_cast<size_t>(l) * static_cast<size_t>(g.n_expert) + static_cast<size_t>(e);
++                                if (r[e] < 0) {
++                                    if (u[e] >= 2.0f && src.has_resident(l, e)) cand.emplace_back(u[e], e);
++                                } else if (tadapt.pinned_pair.empty() || tadapt.pinned_pair[idx] == 0) {
++                                    vict.emplace_back(u[e], e);
++                                }
++                                u[e] *= o.adapt_decay;
++                            }
++                            if (cand.empty() || vict.empty()) continue;
++                            std::sort(cand.begin(), cand.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
++                            const size_t nc = std::min(cand.size(), vict.size());
++                            std::partial_sort(vict.begin(), vict.begin() + static_cast<ptrdiff_t>(nc), vict.end(),
++                                              [](const auto& a, const auto& b) { return a.first < b.first; });
++                            for (size_t i = 0; i < nc; ++i) {
++                                if (cand[i].first < vict[i].first + o.adapt_min_gain) break;
++                                swaps.push_back({cand[i].first - vict[i].first, static_cast<int32_t>(l), cand[i].second, vict[i].second});
++                            }
++                        }
++                        if (!swaps.empty()) {
++                            std::sort(swaps.begin(), swaps.end(), [](const Swap& a, const Swap& b) { return a.gain > b.gain; });
++                            const size_t max_swaps = static_cast<size_t>(std::max<int64_t>(0, std::min<int64_t>(o.adapt_swaps, src.exchange_capacity())));
++                            if (swaps.size() > max_swaps) swaps.resize(max_swaps);
++                            strata_tunnel::require(
++                                resident_stage_swaps(src, host_res, g.n_expert, swaps,
++                                                     [&](int64_t) -> SwapHome { return {&xcache, tadapt.stream, -1}; }),
++                                "Tunnel adaptive stage swap copy-back failed");
++                            for (const Swap& s : swaps) {
++                                const size_t in = static_cast<size_t>(s.layer) * static_cast<size_t>(g.n_expert) + static_cast<size_t>(s.in);
++                                const size_t out = static_cast<size_t>(s.layer) * static_cast<size_t>(g.n_expert) + static_cast<size_t>(s.out);
++                                const int32_t slot = host_res[out];
++                                const uint8_t* b = srcp->blob_stable(s.layer, s.in);
++                                const size_t blob_n = static_cast<size_t>(strata::kernels::cpu::expert_layout().blob_bytes(s.layer));
++                                strata_tunnel::require(
++                                    slot >= 0 && b != nullptr &&
++                                    adapt_copy_h2d(xcache.device_slot(slot), b, blob_n, tadapt.stream) == cudaSuccess,
++                                    "Tunnel adaptive H2D refill failed");
++                                host_res[out] = strata::core::kNotResident;
++                                srcp->prefetch(s.layer, s.out);
++                                tadapt.pending.emplace_back(static_cast<int32_t>(in), slot);
++                            }
++                            if (!tadapt.pending.empty()) {
++                                strata_tunnel::require(cudaEventRecord(tadapt.ev, tadapt.stream) == cudaSuccess,
++                                                       "Cannot record adaptive swap event");
++                                (void) cudaStreamQuery(tadapt.stream);   // flush WDDM batch while peer host computes
++                                tadapt.req_swaps += static_cast<uint32_t>(tadapt.pending.size());
++                            }
++                        }
++                        tadapt.req_us += std::chrono::duration_cast<std::chrono::microseconds>(
++                            std::chrono::steady_clock::now() - t0).count();
++                    };
++                }
++                struct AuditedPool {
++                    strata_tunnel::Worker* worker;
++                    void* drive;
++                    uint64_t req_unique_experts = 0;
++                    uint64_t req_layer_calls = 0;
++                } pool_ctx{&worker, &drive};
++                adapt_hooks.reset_stats = [&]() {
++                    tadapt.req_rounds = 0;
++                    tadapt.req_swaps = 0;
++                    tadapt.req_us = 0;
++                    tadapt.req_blocked_us = 0;
++                    tadapt.hits0 = drive.d.cache_hits;
++                    tadapt.look0 = drive.d.cache_hits + drive.d.cache_admitted + drive.d.cache_refused;
++                    tadapt.offload0 = drive.d.offload_entries;
++                    tadapt.ram0 = src.ram_reads();
++                    tadapt.file0 = src.file_reads();
++                    tadapt.file_bytes0 = src.file_read_bytes();
++                    pool_ctx.req_unique_experts = 0;
++                    pool_ctx.req_layer_calls = 0;
++                };
++                adapt_hooks.report_stats = [&]() {
++                    const int64_t req_hits = drive.d.cache_hits - tadapt.hits0;
++                    const int64_t req_look = (drive.d.cache_hits + drive.d.cache_admitted + drive.d.cache_refused) - tadapt.look0;
++                    const int64_t req_offload = drive.d.offload_entries - tadapt.offload0;
++                    const int64_t req_ram = src.ram_reads() - tadapt.ram0;
++                    const int64_t req_file = src.file_reads() - tadapt.file0;
++                    const uint64_t req_fbytes = src.file_read_bytes() - tadapt.file_bytes0;
++                    std::printf("SHM_ADAPT %u %u %llu %llu\n", tadapt.req_rounds, tadapt.req_swaps,
++                                static_cast<unsigned long long>(tadapt.req_us),
++                                static_cast<unsigned long long>(tadapt.req_blocked_us));
++                    std::printf("SHM_EXPERT_STATS %lld %lld %lld %lld %lld %llu %llu %llu\n",
++                                static_cast<long long>(req_hits), static_cast<long long>(req_look),
++                                static_cast<long long>(req_offload), static_cast<long long>(req_ram),
++                                static_cast<long long>(req_file), static_cast<unsigned long long>(req_fbytes),
++                                static_cast<unsigned long long>(pool_ctx.req_unique_experts),
++                                static_cast<unsigned long long>(pool_ctx.req_layer_calls));
++                };
++                const auto dispatch = +[](void* ctx, const float* rows, const int32_t* ids, int64_t count,
++                                          int64_t top_k, float* misses, int64_t layer) {
++                    auto* pool = static_cast<AuditedPool*>(ctx);
++                    pool->worker->observe(layer);
++                    const int64_t n = count * top_k;
++                    uint64_t seen_bits[8]{};
++                    uint64_t uniq = 0;
++                    for (int64_t i = 0; i < n; ++i) {
++                        const int32_t id = ids[i];
++                        if (id >= 0 && id < 512) {
++                            const uint64_t bit = 1ULL << (id & 63);
++                            if ((seen_bits[id >> 6] & bit) == 0) {
++                                seen_bits[id >> 6] |= bit;
++                                ++uniq;
++                            }
++                        } else if (id >= 512) {
++                            bool dup = false;
++                            for (int64_t j = 0; j < i; ++j) if (ids[j] == id) { dup = true; break; }
++                            if (!dup) ++uniq;
++                        }
++                    }
++                    pool->req_unique_experts += uniq;
++                    ++pool->req_layer_calls;
++                    drive_pool_multi_invariant(pool->drive, rows, ids, count, top_k, misses, layer);
++                };
++                const auto verify = [&](const int32_t* tokens, int rows, uint32_t pos, int32_t* picks) {
++                    drive.d.failed = false;
++                    drive.d.layers = 0;
++                    drive.d.experts = 0;
++                    if (!local.run(rows, tokens, pos, dispatch, &pool_ctx, picks, err) || drive.d.failed)
++                        throw std::runtime_error(drive.d.failed && drive.d.fail ? drive.d.fail : err);
++                };
++                const auto commit = [&](int keep) {
++                    if (!local.commit(keep, err) || !local.wait_commit(err)) throw std::runtime_error(err);
++                };
++                const auto check_copy = [](cudaError_t result) {
++                    if (result != cudaSuccess) throw std::runtime_error(std::string("SHM draft feedback: ") + cudaGetErrorString(result));
++                };
++                if (mtp_draft) {
++                    const size_t row_bytes = static_cast<size_t>(g.hc * g.n_embd) * sizeof(float);
++                    std::unique_ptr<float, decltype(&cudaFree)> residual(nullptr, cudaFree);
++                    if (head) {
++                        float* allocation = nullptr;
++                        check_copy(cudaMalloc(reinterpret_cast<void**>(&allocation), width * row_bytes));
++                        residual.reset(allocation);
++                        if (!mtp.bind(wt, &native_head, residual.get(), err)) throw std::runtime_error(err);
++                    }
++                    const auto feedback = [&](void* dest, int keep) {
++                        check_copy(cudaMemcpy(dest, local.final_R_all(), keep * row_bytes, cudaMemcpyDeviceToHost));
++                    };
++                    const auto draft = [&](const strata_tunnel::Window& window, int rows, uint32_t pos, const void* returned,
++                                           strata_tunnel::Verdict& verdict) {
++                        check_copy(cudaMemcpy(residual.get(), returned, verdict.keep * row_bytes, cudaMemcpyHostToDevice));
++                        check_copy(cudaStreamSynchronize(nullptr));
++                        if (window.remaining <= verdict.keep + 1) {
++                            const auto* next = window.remaining == 0 ? &window.next_prompt : verdict.picks;
++                            if (!mtp.prefill(residual.get(), next, verdict.keep, pos, err)) throw std::runtime_error(err);
++                            return;
++                        }
++                        const auto cap = std::min<uint32_t>(width - 1, window.remaining - verdict.keep - 1);
++                        mtp.set_max_drafts(cap);
++                        float probs[strata_tunnel::max_window]{};
++                        int produced = 0;
++                        if (!mtp.draft_long(rows, verdict.picks, pos, verdict.keep - 1, verdict.drafts, err, probs,
++                                            static_cast<float>(o.spec_min_p), &produced))
++                            throw std::runtime_error(err);
++                        while (verdict.proposals < cap && verdict.proposals < static_cast<uint32_t>(produced) &&
++                               probs[verdict.proposals] >= o.spec_min_p)
++                            ++verdict.proposals;
++                    };
++                    return worker.run_spec(xcache, src, g.n_expert, row_bytes, verify, commit, draft, feedback, adapt_hooks);
++                }
++                std::unique_ptr<strata_tunnel::Worker::ResidentDraft> resident_draft;
++                uint32_t prefill_tap_cap = 0;
++                std::vector<int> stage_taps;
++                std::vector<uint8_t> stage_pf_tap_buf;
++                uint32_t stage_pf_tap_rows = 0;
++                std::unique_ptr<uint8_t, decltype(&cudaFree)> d_pf_taps(nullptr, cudaFree);
++#if defined(STRATA_HAVE_DFLASH2)
++                if (dflash) {
++                    const size_t dim_bytes = static_cast<size_t>(g.n_embd) * sizeof(float);
++                    const size_t head_tap_bytes = head_tap_count * dim_bytes;
++                    const size_t tail_tap_bytes = (taps.size() - head_tap_count) * dim_bytes;
++                    const size_t draft_pitch = head_tap_bytes + tail_tap_bytes;
++                    strata_tunnel::require((head ? head_tap_bytes : tail_tap_bytes) == 0 || local.tapping(),
++                                           "The target worker did not allocate its DFlash2 taps");
++                    const auto feedback = [&, tail_tap_bytes](void* dest, int keep) {
++                        if (tail_tap_bytes != 0)
++                            check_copy(cudaMemcpy(dest, local.tap_dev(), keep * tail_tap_bytes, cudaMemcpyDeviceToHost));
++                    };
++                    const auto draft = [&, head_tap_bytes, tail_tap_bytes, draft_pitch](const strata_tunnel::Window& window, int, uint32_t pos, const void* returned,
++                                           strata_tunnel::Verdict& verdict) {
++                        auto* landing = reinterpret_cast<uint8_t*>(df2.landing());
++                        if (head_tap_bytes != 0)
++                            check_copy(cudaMemcpy2D(landing, draft_pitch, local.tap_dev(), head_tap_bytes, head_tap_bytes,
++                                                    verdict.keep, cudaMemcpyDeviceToDevice));
++                        if (tail_tap_bytes != 0)
++                            check_copy(cudaMemcpy2D(landing + head_tap_bytes, draft_pitch, returned, tail_tap_bytes,
++                                                    tail_tap_bytes, verdict.keep, cudaMemcpyHostToDevice));
++                        check_copy(cudaStreamSynchronize(nullptr));
++                        df2.note_rows(window.tokens, verdict.keep, pos);
++                        if (window.remaining <= verdict.keep + 1) {
++                            if (!df2.context(df2.landing(), verdict.keep, pos, err)) throw std::runtime_error(err);
++                            return;
++                        }
++                        int32_t drafts[strata::core::Dflash2Drafter::kDrafts];
++                        float probs[strata::core::Dflash2Drafter::kDrafts];
++                        if (!df2.draft(df2.landing(), verdict.keep, pos, verdict.picks[verdict.keep - 1], drafts, probs, err))
++                            throw std::runtime_error(err);
++                        const auto cap = std::min<uint32_t>(width - 1, window.remaining - verdict.keep - 1);
++                        double confidence = 1.0;
++                        for (uint32_t i = 0; i < cap; ++i) {
++                            if (probs[i] <= 0.0f || (confidence *= probs[i]) < o.draft_conf) break;
++                            verdict.drafts[verdict.proposals++] = drafts[i];
++                        }
++                    };
++                    if (!resident) return worker.run_spec(xcache, src, g.n_expert, tail_tap_bytes, verify, commit, draft, feedback, adapt_hooks);
++                    resident_draft = std::make_unique<strata_tunnel::Worker::ResidentDraft>(
++                        strata_tunnel::Worker::ResidentDraft{tail_tap_bytes, verify, commit, draft, feedback});
++                    if (tunnel_prefill_rows > 0) {
++                        const char* env_pf_taps = std::getenv("STRATA_TUNNEL_PREFILL_TAPS");
++                        const int raw_cap = (env_pf_taps != nullptr && *env_pf_taps != '\0') ? std::atoi(env_pf_taps) : 128;
++                        prefill_tap_cap = static_cast<uint32_t>(std::max(0, std::min(512, raw_cap)));
++                        if (prefill_tap_cap > 0) {
++                            stage_taps = head
++                                ? std::vector<int>(taps.cbegin(), taps.cbegin() + head_tap_count)
++                                : std::vector<int>(taps.cbegin() + head_tap_count, taps.cend());
++                            const size_t stage_tap_bytes = stage_taps.size() * dim_bytes;
++                            if (!stage_taps.empty()) {
++                                if (!sp.reserve_taps(stage_taps, prefill_tap_cap, g.n_embd, err))
++                                    throw std::runtime_error(err);
++                                stage_pf_tap_buf.resize(prefill_tap_cap * stage_tap_bytes);
++                                sp.on_taps = [&, stage_tap_bytes](const float* tap_dev, int64_t rows, int64_t, std::string& why) -> bool {
++                                    if (rows <= 0 || rows > static_cast<int64_t>(prefill_tap_cap)) {
++                                        why = "Tunnel prefill DFlash2 tap row overflow";
++                                        return false;
++                                    }
++                                    const auto ce = cudaMemcpy(stage_pf_tap_buf.data(), tap_dev,
++                                                               static_cast<size_t>(rows) * stage_tap_bytes,
++                                                               cudaMemcpyDeviceToHost);
++                                    if (ce != cudaSuccess) { why = cudaGetErrorString(ce); return false; }
++                                    stage_pf_tap_rows = static_cast<uint32_t>(rows);
++                                    return true;
++                                };
++                            }
++                            resident_draft->prefill_tap_cap = prefill_tap_cap;
++                            resident_draft->head_tap_bytes = head_tap_bytes;
++                            resident_draft->take_prefill_taps = [&, stage_tap_bytes](void* dest) -> uint32_t {
++                                const uint32_t got = stage_pf_tap_rows;
++                                if (got > 0 && dest != nullptr && stage_tap_bytes != 0)
++                                    std::memcpy(dest, stage_pf_tap_buf.data(), static_cast<size_t>(got) * stage_tap_bytes);
++                                stage_pf_tap_rows = 0;
++                                return got;
++                            };
++                            if (head) {
++                                constexpr uint32_t kSlice = 16;
++                                uint8_t* raw_dev = nullptr;
++                                check_copy(cudaMalloc(reinterpret_cast<void**>(&raw_dev), kSlice * draft_pitch));
++                                d_pf_taps.reset(raw_dev);
++                                resident_draft->ingest_prefill_taps = [&, head_tap_bytes, tail_tap_bytes, draft_pitch](
++                                        const int32_t* toks, uint32_t rows, uint32_t pos0,
++                                        const void* h_taps, const void* t_taps) {
++                                    const auto* hb = static_cast<const uint8_t*>(h_taps);
++                                    const auto* tb = static_cast<const uint8_t*>(t_taps);
++                                    for (uint32_t off = 0; off < rows; off += kSlice) {
++                                        const uint32_t n = std::min(kSlice, rows - off);
++                                        if (head_tap_bytes != 0)
++                                            check_copy(cudaMemcpy2D(d_pf_taps.get(), draft_pitch,
++                                                                    hb + static_cast<size_t>(off) * head_tap_bytes,
++                                                                    head_tap_bytes, head_tap_bytes, n,
++                                                                    cudaMemcpyHostToDevice));
++                                        if (tail_tap_bytes != 0)
++                                            check_copy(cudaMemcpy2D(d_pf_taps.get() + head_tap_bytes, draft_pitch,
++                                                                    tb + static_cast<size_t>(off) * tail_tap_bytes,
++                                                                    tail_tap_bytes, tail_tap_bytes, n,
++                                                                    cudaMemcpyHostToDevice));
++                                        check_copy(cudaStreamSynchronize(nullptr));
++                                        df2.note_rows(toks + off, static_cast<int>(n), pos0 + off);
++                                        if (!df2.context(reinterpret_cast<const float*>(d_pf_taps.get()),
++                                                         static_cast<int>(n), pos0 + off, err))
++                                            throw std::runtime_error(err);
++                                    }
++                                };
++                            }
++                        }
++                    }
++                }
++#endif
++                bool image_graph = false, has_image = grid_file != nullptr;
++                const auto step = [&](int32_t input, uint32_t pos) {
++                    if (has_image) {
++                        const float* embedding = vision.embedding(pos, input);
++                        if ((embedding != nullptr) != image_graph) {
++                            int dropped = 0;
++                            if (!local.drop_window_graphs(dropped, err)) throw std::runtime_error(err);
++                            image_graph = embedding != nullptr;
++                            local.set_tunnel_image_row(image_graph ? image_row.get() : nullptr);
++                        }
++                        if (embedding)
++                            strata_tunnel::require(cudaMemcpy(image_row.get(), embedding, g.n_embd * sizeof(float),
++                                                              cudaMemcpyHostToDevice) == cudaSuccess, "Cannot upload a tunnel image row");
++                    }
++                    int32_t pick = -1;
++                    verify(&input, 1, pos, &pick);
++                    commit(1);
++                    return pick;
++                };
++                if (resident) {
++                    strata_tunnel::require(!tunnel_prefill_rows || sp.chunk() >= tunnel_prefill_rows,
++                                           "The allocated prompt buffers are smaller than the requested tunnel batch");
++                    const auto residual_floats = static_cast<uint32_t>(g.hc * g.n_embd);
++                    float* prompt_handoff = nullptr;
++                    if (tunnel_prefill_rows && head) {
++                        sp.on_chunk = [&](const float* rows, int64_t n, int64_t, std::string& why) {
++                            const auto result = cudaMemcpy(prompt_handoff, rows, size_t(n) * residual_floats * sizeof(float),
++                                                           cudaMemcpyDeviceToHost);
++                            if (result != cudaSuccess) why = cudaGetErrorString(result);
++                            return result == cudaSuccess;
++                        };
++                    }
++                    const strata_tunnel::PrefillBatch prefill{tunnel_prefill_rows, residual_floats,
++                        [&](const int64_t* tokens, uint32_t rows, uint32_t pos, float* handoff) {
++                            if (head) prompt_handoff = handoff;
++#if defined(STRATA_HAVE_DFLASH2)
++                            if (prefill_tap_cap > 0 && !stage_taps.empty()) {
++                                stage_pf_tap_rows = 0;
++                                const uint32_t want = std::min(rows, prefill_tap_cap);
++                                sp.set_taps(stage_taps, static_cast<int64_t>(pos + rows - want), prefill_tap_cap);
++                            }
++#endif
++                            if (!sp.run_tunnel_chunk(tokens, rows, pos, head ? nullptr : handoff, err))
++                                throw std::runtime_error(err);
++                        }};
++                    std::map<uint32_t, ConvCheckpoint> checkpoints;
++                    const auto save = [&](const std::vector<int32_t>& ids) {
++                        auto& checkpoint = checkpoints[static_cast<uint32_t>(ids.size())];
++                        strata::core::conversation_checkpoint_join(checkpoint.gdn.data());
++                        checkpoint.ids = ids;
++                        if (!strata::core::conversation_checkpoint_save(checkpoint, ss, g, err)) throw std::runtime_error(err);
++                        while (checkpoints.size() > 2) {
++                            strata::core::conversation_checkpoint_join(checkpoints.begin()->second.gdn.data());
++                            checkpoints.erase(checkpoints.begin());
++                        }
++                    };
++                    const auto prepare = [&](const std::string& grid, const char* embeddings, uint32_t resume, bool restore) {
++#if defined(STRATA_HAVE_DFLASH2)
++                        if (dflash && head) df2.reset();
++#endif
++                        strata::core::conversation_checkpoint_join(nullptr);
++                        checkpoints.erase(checkpoints.upper_bound(resume), checkpoints.end());
++                        const bool upload = has_image || !grid.empty();
++                        has_image = !grid.empty();
++                        if (has_image) {
++                            std::istringstream input(grid);
++                            vision.load(input, embeddings, static_cast<size_t>(g.n_embd), mrope_host);
++                        } else if (upload) {
++                            for (size_t c = 0; c < mrope_host.size() / 3; ++c)
++                                mrope_host[c * 3] = mrope_host[c * 3 + 1] = mrope_host[c * 3 + 2] = static_cast<int32_t>(c);
++                        }
++                        sp.embd_rows = has_image && head ? vision.prefill_rows() : nullptr;
++                        if (upload)
++                            strata_tunnel::require(cudaMemcpy(d_mrope, mrope_host.data(), mrope_host.size() * sizeof(int32_t),
++                                                              cudaMemcpyHostToDevice) == cudaSuccess, "Cannot upload request positions");
++                        if (image_graph) {
++                            int dropped = 0;
++                            if (!local.drop_window_graphs(dropped, err)) throw std::runtime_error(err);
++                            local.set_tunnel_image_row(nullptr);
++                            image_graph = false;
++                        }
++                        if (resume) {
++                            if (restore && !strata::core::conversation_checkpoint_restore(checkpoints.at(resume), ss, g, err))
++                                throw std::runtime_error(err);
++                            return;
++                        }
++                        strata::core::session_zero(ss, g, nullptr, main_cs);
++                        strata_tunnel::require(cudaDeviceSynchronize() == cudaSuccess, "Cannot reset request state");
++                    };
++                    return worker.run_resident(xcache, src, g.n_expert, prepare, save, step, prefill, resident_draft.get(), adapt_hooks);
++                }
++                return worker.run(xcache, src, g.n_expert, step, adapt_hooks);
++            } catch (const std::exception& error) {
++                std::fprintf(stderr, "strata SHM worker: %s\n", error.what());
++                return 1;
++            }
++        }
++#endif
+         ver.set_remote_expert_opt(remote_opt.get());
+         if (pcie_balance() && n_stages == 1) ver.set_pcie_balance(&drive.d.pcie_model);
+         if (batch_mtp) ver.set_batch_graph_limit(64);   // --batch-mtp only: slot rotation makes many layouts (LRU); 0.1.39 keeps all

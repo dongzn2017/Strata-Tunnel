@@ -1,8 +1,8 @@
 @echo off
 setlocal
 if /i not "%CD%\"=="%~dp0" (echo Run from %~dp0 & exit /b 2)
-set "PINNED=70ac2f24647cbd6c645de9e8916ea30435aa9f86"
-set "WORKER_PATCH=strata-v0.2.24-worker.patch"
+set "PINNED=e654c31512de7dce66cd767c210ffb28d8e26fb9"
+set "WORKER_PATCH=strata-v0.2.28-worker.patch"
 set "PATCHED_SOURCES=engine/src/program/generate.cpp engine/src/core/expert_source.cpp engine/src/core/verify.cpp engine/include/strata/core/verify.hpp engine/src/prefill/prefill.cpp engine/include/strata/prefill/prefill.hpp"
 if /i "%~1"=="check-patches" goto :check_patches
 set "CUDA_ARCH=120-real"
@@ -38,7 +38,7 @@ if /i not "%~1"=="configure" if not defined SKIP_BRIDGE_BUILD (
 )
 if /i "%~1"=="bridge-check" exit /b 0
 for /f %%H in ('git -C upstream rev-parse HEAD') do set "UPSTREAM_HEAD=%%H"
-if /i not "%UPSTREAM_HEAD%"=="%PINNED%" (echo Expected the pinned Strata v0.2.24 checkout in upstream & exit /b 2)
+if /i not "%UPSTREAM_HEAD%"=="%PINNED%" (echo Expected the pinned Strata v0.2.28 checkout in upstream & exit /b 2)
 call :apply_patch "%CD%\patches\%WORKER_PATCH%" || exit /b 1
 call :check_patches || exit /b 1
 set "CL=/DSTRATA_TUNNEL_WORKER /DSTRATA_TUNNEL_EXPERT_LAN %CL%"
@@ -66,7 +66,7 @@ git -C upstream read-tree %PINNED% || exit /b 1
 git -C upstream checkout-index --prefix="%CHECKDIR:\=/%/" -- %PATCHED_SOURCES% || exit /b 1
 git -C "%CHECKDIR%" --git-dir="%CD%\upstream\.git" --work-tree="%CHECKDIR%" apply --recount "%CD%\patches\%WORKER_PATCH%" || exit /b 1
 for %%F in (%PATCHED_SOURCES%) do call :check_source %%F || exit /b 1
-echo PASS: the v0.2.24 patch reproduces the worker sources
+echo PASS: the v0.2.28 patch reproduces the worker sources
 exit /b 0
 
 :check_source

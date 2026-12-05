@@ -306,7 +306,9 @@ class ResidentStage:
         prefill = (0, 0, 0)
         reused = 0
         spec = (0, 0, 0, 0, 0)
-        adapt = (0, 0, 0)
+        adapt = (0, 0, 0, 0)
+        expert_stats = (0, 0, 0, 0, 0, 0, 0, 0)
+        peer_wait_us = 0
         prefill_compute_us = 0
         started = time.perf_counter()
         deadline = started + self.options.request_timeout
@@ -327,7 +329,12 @@ class ResidentStage:
             elif line.startswith('SHM_SPEC '):
                 spec = tuple(map(int, line.split()[1:]))
             elif line.startswith('SHM_ADAPT '):
-                adapt = tuple(map(int, line.split()[1:]))
+                vals = tuple(map(int, line.split()[1:]))
+                adapt = vals if len(vals) >= 4 else (*vals, 0)
+            elif line.startswith('SHM_EXPERT_STATS '):
+                expert_stats = tuple(map(int, line.split()[1:]))
+            elif line.startswith('SHM_PEER_WAIT '):
+                peer_wait_us = int(line.split()[1])
             elif line.startswith('SHM_PREFILL_DONE '):
                 prefill = tuple(map(int, line.split()[1:]))
             elif line.startswith('SHM_PREFILL_COMPUTE_US '):
@@ -345,15 +352,49 @@ class ResidentStage:
             raise RuntimeError('Resident head completion did not match the request')
         ttft = (received[0] - started) * 1000
         decode = (received[-1] - received[0]) * 1000
-        self.status.update('ready', generated_tokens=len(received), expert_file_bytes=0, forward_payload_bytes=sent,
+        h_hits, h_look, h_off, h_ram, h_file, h_fbytes, h_uniq, h_calls = expert_stats
+        h_hit_rate = round(h_hits / h_look, 4) if h_look else None
+        h_routed = h_look + h_off
+        h_pcie_share = round(h_off / h_routed, 4) if h_routed else None
+        h_file_mb = round(h_fbytes / 1e6, 3)
+        h_peer_wait_ms = round(peer_wait_us / 1000, 2)
+        h_adapt_ms = round(adapt[2] / 1000, 2)
+        h_adapt_blocked_ms = round(adapt[3] / 1000, 2)
+        h_avg_uniq = round(h_uniq / h_calls, 2) if h_calls else None
+        ms_per_win = round(decode / spec[0], 2) if spec[0] else None
+        tok_per_win = round((spec[0] + spec[2]) / spec[0], 3) if spec[0] else None
+        self.status.update('ready', generated_tokens=len(received), expert_file_bytes=h_fbytes, forward_payload_bytes=sent,
                            draft_windows=spec[0], drafts_proposed=spec[1], drafts_accepted=spec[2],
-                           tokens_per_window=round((spec[0] + spec[2]) / spec[0], 2) if spec[0] else None,
-                           adapt_rounds=adapt[0], adapt_swaps=adapt[1], adapt_ms=round(adapt[2] / 1000, 1),
+                           tokens_per_window=round(tok_per_win, 2) if tok_per_win is not None else None,
+                           ms_per_window=ms_per_win,
+                           hit_rate=h_hit_rate, pcie_share=h_pcie_share,
+                           ram_blobs=h_ram, file_blobs=h_file, file_mb=h_file_mb,
+                           peer_wait_ms=h_peer_wait_ms, avg_unique_experts_per_layer=h_avg_uniq,
+                           adapt_rounds=adapt[0], adapt_swaps=adapt[1], adapt_ms=h_adapt_ms,
+                           adapt_blocked_ms=h_adapt_blocked_ms,
                            requests_served=self.requests)
+        head_stats = {
+            'hits': h_hits, 'lookups': h_look, 'offloaded': h_off,
+            'hit_rate': h_hit_rate, 'pcie_share': h_pcie_share,
+            'ram_blobs': h_ram, 'file_blobs': h_file, 'file_mb': h_file_mb,
+            'unique_experts': h_uniq, 'layer_calls': h_calls,
+            'avg_unique_experts_per_layer': h_avg_uniq,
+            'peer_wait_ms': h_peer_wait_ms,
+            'adapt_rounds': adapt[0], 'adapt_swaps': adapt[1],
+            'adapt_ms': h_adapt_ms, 'adapt_blocked_ms': h_adapt_blocked_ms,
+        }
         return {'steps': steps, 'bytes': sent, 'request': self.requests, 'generated': len(received),
                 'prompt_tokens': len(prompt), 'prompt_ms': ttft, 'decode_ms': decode, 'reused': reused,
                 'draft_windows': spec[0], 'draft_offered': spec[1], 'draft_accepted': spec[2],
-                'adapt_rounds': adapt[0], 'adapt_swaps': adapt[1], 'adapt_ms': adapt[2] / 1000,
+                'drafts_offered': spec[1], 'drafts_accepted': spec[2],
+                'tokens_per_window': tok_per_win, 'ms_per_window': ms_per_win,
+                'adapt_rounds': adapt[0], 'adapt_swaps': adapt[1], 'adapt_ms': h_adapt_ms,
+                'adapt_blocked_ms': h_adapt_blocked_ms,
+                'peer_wait_ms': h_peer_wait_ms,
+                'hits': h_hits, 'lookups': h_look, 'offloaded': h_off,
+                'ram_blobs': h_ram, 'file_blobs': h_file, 'file_mb': h_file_mb,
+                'avg_unique_experts_per_layer': h_avg_uniq,
+                'head_stats': head_stats,
                 'prefill_batches': prefill[0], 'prefill_positions': prefill[1],
                 'head_prefill_compute_ms': prefill_compute_us / 1000,
                 'finish': 'stop' if outcome[3] == 'eos' else 'length'}
@@ -364,7 +405,9 @@ class ResidentStage:
         prefill_compute_us = 0
         reused = 0
         spec = (0, 0, 0, 0, 0)
-        adapt = (0, 0, 0)
+        adapt = (0, 0, 0, 0)
+        expert_stats = (0, 0, 0, 0, 0, 0, 0, 0)
+        peer_wait_us = 0
         while not stop.is_set():
             try:
                 _, line = self.worker.events.get(timeout=0.5)
@@ -386,7 +429,9 @@ class ResidentStage:
                 prefill_compute_us = 0
                 reused = 0
                 spec = (0, 0, 0, 0, 0)
-                adapt = (0, 0, 0)
+                adapt = (0, 0, 0, 0)
+                expert_stats = (0, 0, 0, 0, 0, 0, 0, 0)
+                peer_wait_us = 0
                 self.status.update('running')
             elif line.startswith('SHM_REUSED '):
                 reused = int(line.split()[1])
@@ -394,7 +439,12 @@ class ResidentStage:
             elif line.startswith('SHM_SPEC '):
                 spec = tuple(map(int, line.split()[1:]))
             elif line.startswith('SHM_ADAPT '):
-                adapt = tuple(map(int, line.split()[1:]))
+                vals = tuple(map(int, line.split()[1:]))
+                adapt = vals if len(vals) >= 4 else (*vals, 0)
+            elif line.startswith('SHM_EXPERT_STATS '):
+                expert_stats = tuple(map(int, line.split()[1:]))
+            elif line.startswith('SHM_PEER_WAIT '):
+                peer_wait_us = int(line.split()[1])
             elif line.startswith('SHM_PREFILL_DONE '):
                 prefill = tuple(map(int, line.split()[1:]))
             elif line.startswith('SHM_PREFILL_COMPUTE_US '):
@@ -403,11 +453,30 @@ class ResidentStage:
                 reads = list(map(int, line.split()[1:]))
             elif line.startswith('SHM_DONE '):
                 steps, sent = self.complete(line, reads, prefill, reused, spec)
-                self.status.update('ready', expert_file_bytes=0, forward_payload_bytes=sent,
-                                   adapt_rounds=adapt[0], adapt_swaps=adapt[1], adapt_ms=round(adapt[2] / 1000, 1),
+                t_hits, t_look, t_off, t_ram, t_file, t_fbytes, t_uniq, t_calls = expert_stats
+                t_hit_rate = round(t_hits / t_look, 4) if t_look else None
+                t_routed = t_look + t_off
+                t_pcie_share = round(t_off / t_routed, 4) if t_routed else None
+                t_file_mb = round(t_fbytes / 1e6, 3)
+                t_peer_wait_ms = round(peer_wait_us / 1000, 2)
+                t_adapt_ms = round(adapt[2] / 1000, 2)
+                t_adapt_blocked_ms = round(adapt[3] / 1000, 2)
+                t_avg_uniq = round(t_uniq / t_calls, 2) if t_calls else None
+                self.status.update('ready', expert_file_bytes=t_fbytes, forward_payload_bytes=sent,
+                                   hit_rate=t_hit_rate, pcie_share=t_pcie_share,
+                                   ram_blobs=t_ram, file_blobs=t_file, file_mb=t_file_mb,
+                                   peer_wait_ms=t_peer_wait_ms, avg_unique_experts_per_layer=t_avg_uniq,
+                                   adapt_rounds=adapt[0], adapt_swaps=adapt[1], adapt_ms=t_adapt_ms,
+                                   adapt_blocked_ms=t_adapt_blocked_ms,
                                    requests_served=self.requests)
                 if prefill[0]:
                     print(f'RESIDENT_PREFILL {self.requests} {prefill_compute_us}', flush=True)
+                print(
+                    f'RESIDENT_STATS {self.requests} {t_hits} {t_look} {t_off} {t_ram} {t_file} '
+                    f'{t_fbytes} {t_uniq} {t_calls} {peer_wait_us} '
+                    f'{adapt[0]} {adapt[1]} {adapt[2]} {adapt[3]}',
+                    flush=True,
+                )
                 print(f'RESIDENT_DONE {self.requests} {steps} {sent}', flush=True)
 
     def close(self, phase='stopped'):

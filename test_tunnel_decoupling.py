@@ -283,9 +283,11 @@ class TunnelDecouplingTests(unittest.TestCase):
             resolved['model']['shards'] = ['s1.gguf', 's4.gguf']
             resolved['_resolved_model']['shards'] = ['s1.gguf', 's4.gguf']
             work = dual['make_workload'](resolved, [1, 2, 3], 16, [248046])
-            self.assertEqual(work['version'], '0.1.72')
+            self.assertEqual(work['version'], '0.1.75')
             self.assertEqual(work['environment']['STRATA_DETERMINISTIC'], '1')
             self.assertEqual(work['environment']['STRATA_L2_PF'], '1')
+            self.assertEqual(work['environment']['STRATA_ROUTE_PRIOR'], '0')
+            self.assertEqual(work['environment']['STRATA_ROUTE_TAIL_SKIP'], '0')
             tc.write_json(p / 'work.json', work)
             opts = stage['parse_options']([
                 'head', '--run-id', 'a' * 32, '--port', '55009', '--cut', '34', '--resident',

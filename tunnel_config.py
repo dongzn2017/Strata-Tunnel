@@ -1078,9 +1078,15 @@ def resolve_tunnel_config(raw_config, *, base_dir=None, overrides=None):
     config['tail_partial_pin_gib'] = float(config.get('tail_partial_pin_gib', tail.get('partial_pin_gib', 0.0)))
     config['deterministic'] = bool(config.get('deterministic', False))
     config['l2_prefetch'] = bool(config.get('l2_prefetch', False))
+    config['route_prior'] = float(config.get('route_prior', 0.0) or 0.0)
+    config['route_tail_skip'] = int(config.get('route_tail_skip', 0) or 0)
 
     if config['drafting'] not in ('off', 'dflash2'):
         raise ValueError('Resident drafting must be off or dflash2')
+    if not 0.0 <= config['route_prior'] <= 10.0:
+        raise ValueError('route_prior must be between 0 and 10')
+    if not 0 <= config['route_tail_skip'] <= 9:
+        raise ValueError('route_tail_skip must be between 0 and 9')
     if not 0.0 <= config['draft_conf'] <= 1.0:
         raise ValueError('draft_conf must be between 0 and 1')
     if config['drafting'] == 'dflash2' and not 2 <= config['spec_width'] <= 8:

@@ -163,14 +163,19 @@ def make_workload(config, ids, max_tokens, eos_ids, thinking=0, close_token=None
         '--spec', '2', '--suffix-draft', '0', '--lookup-max-t', '0', '--lookup-chain', '0', '--stats',
     ]
 
+    route_prior_val = float(resolved.get('route_prior', 0.0) or 0.0)
+    route_tail_skip_val = int(resolved.get('route_tail_skip', 0) or 0)
     work = {
-        'status': 'workload', 'version': '0.1.72', 'model_revision': revision,
+        'status': 'workload', 'version': '0.1.75', 'model_revision': revision,
         'prompt_ids': ids, 'requested_tokens': max_tokens, 'eos_ids': sorted(eos_ids),
         'reasoning_effort': 'medium' if thinking else 'off', 'reasoning_budget_tokens': thinking,
         'common_args': common_args,
         'environment': {
-            'STRATA_UNBUFFERED_LOAD': '1', 'STRATA_ROUTE_PRIOR': '0', 'STRATA_VRAM_FREE': 'device',
-            'STRATA_ROUTE_TAIL_SKIP': '0', 'STRATA_RESIDENT_HEADROOM_GIB': str(ram_headroom_gib), 'STRATA_RESIDENT_PIN': '1',
+            'STRATA_UNBUFFERED_LOAD': '1',
+            'STRATA_ROUTE_PRIOR': f'{route_prior_val:g}' if route_prior_val > 0 else '0',
+            'STRATA_VRAM_FREE': 'device',
+            'STRATA_ROUTE_TAIL_SKIP': str(route_tail_skip_val) if route_tail_skip_val > 0 else '0',
+            'STRATA_RESIDENT_HEADROOM_GIB': str(ram_headroom_gib), 'STRATA_RESIDENT_PIN': '1',
             'STRATA_ARENA_RAM_FALLBACK': '0', 'STRATA_ADAPT_FETCH': '0', 'STRATA_PREFILL_CPU_SHARE': '0',
         },
     }

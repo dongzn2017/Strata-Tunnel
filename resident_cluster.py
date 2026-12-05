@@ -333,11 +333,53 @@ class Cluster:
             if result['prefill_batches']:
                 timing = self.tail.expect(rf"RESIDENT_PREFILL {result['request']} \d+", 30)
                 result['tail_prefill_compute_ms'] = int(timing.split()[-1]) / 1000
+            stats_line = self.tail.expect(rf"RESIDENT_STATS {result['request']} .*", 30)
+            t_vals = list(map(int, stats_line.split()[2:]))
+            (t_hits, t_look, t_off, t_ram, t_file, t_fbytes,
+             t_uniq, t_calls, t_pw_us, t_ar, t_as, t_aus, t_ab_us) = t_vals
             self.tail.expect(f"RESIDENT_DONE {result['request']} {result['steps']} {result['bytes']}", 30)
         except BaseException:
             self.failed = True
             raise
-        result.update(head_pid=self.head.pid, tail_pid=self.tail_pid, expert_file_bytes=0)
+        t_routed = t_look + t_off
+        tail_stats = {
+            'hits': t_hits, 'lookups': t_look, 'offloaded': t_off,
+            'hit_rate': round(t_hits / t_look, 4) if t_look else None,
+            'pcie_share': round(t_off / t_routed, 4) if t_routed else None,
+            'ram_blobs': t_ram, 'file_blobs': t_file, 'file_mb': round(t_fbytes / 1e6, 3),
+            'unique_experts': t_uniq, 'layer_calls': t_calls,
+            'avg_unique_experts_per_layer': round(t_uniq / t_calls, 2) if t_calls else None,
+            'peer_wait_ms': round(t_pw_us / 1000, 2),
+            'adapt_rounds': t_ar, 'adapt_swaps': t_as,
+            'adapt_ms': round(t_aus / 1000, 2), 'adapt_blocked_ms': round(t_ab_us / 1000, 2),
+        }
+        hs = result.get('head_stats') or {}
+        c_hits = int(hs.get('hits', 0)) + t_hits
+        c_look = int(hs.get('lookups', 0)) + t_look
+        c_off = int(hs.get('offloaded', 0)) + t_off
+        c_ram = int(hs.get('ram_blobs', 0)) + t_ram
+        c_file = int(hs.get('file_blobs', 0)) + t_file
+        c_fbytes = round(float(hs.get('file_mb', 0.0)) * 1e6) + t_fbytes
+        c_uniq = int(hs.get('unique_experts', 0)) + t_uniq
+        c_calls = int(hs.get('layer_calls', 0)) + t_calls
+        c_routed = c_look + c_off
+        offered = int(result.get('draft_offered') or 0)
+        accepted = int(result.get('draft_accepted') or 0)
+        result.update(
+            head_pid=self.head.pid, tail_pid=self.tail_pid,
+            expert_file_bytes=c_fbytes,
+            hits=c_hits, lookups=c_look, offloaded=c_off,
+            hit_rate=round(c_hits / c_look, 4) if c_look else None,
+            pcie_share=round(c_off / c_routed, 4) if c_routed else None,
+            ram_blobs=c_ram, file_blobs=c_file, file_mb=round(c_fbytes / 1e6, 3),
+            accept_rate=round(accepted / offered, 4) if offered else None,
+            peer_wait_ms=round(float(hs.get('peer_wait_ms', 0.0)) + tail_stats['peer_wait_ms'], 2),
+            head_peer_wait_ms=hs.get('peer_wait_ms'), tail_peer_wait_ms=tail_stats['peer_wait_ms'],
+            adapt_blocked_ms=round(float(hs.get('adapt_blocked_ms', 0.0)) + tail_stats['adapt_blocked_ms'], 2),
+            head_adapt_blocked_ms=hs.get('adapt_blocked_ms'), tail_adapt_blocked_ms=tail_stats['adapt_blocked_ms'],
+            avg_unique_experts_per_layer=round(c_uniq / c_calls, 2) if c_calls else None,
+            tail_stats=tail_stats,
+        )
         DUAL['write_json'](self.folder / f"request-{result['request']}.json", result)
         return result
 

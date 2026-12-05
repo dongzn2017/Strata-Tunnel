@@ -179,6 +179,7 @@ class Worker {
     uint32_t prefill_rows_ = 0, prefill_frames_ = 0;
     uint64_t prefill_bytes_ = 0;
     uint64_t prefill_compute_us_ = 0;
+    uint64_t peer_wait_us_ = 0;
     uint32_t resident_reused_ = 0, resident_verified_ = 0;
     uint64_t resident_window_bytes_ = 0;
     std::vector<int32_t> live_;
@@ -584,7 +585,7 @@ public:
             adapt.reset();
             steps_ = resident_reused_ = resident_verified_ = 0;
             prefill_frames_ = prefill_rows_ = 0;
-            prefill_bytes_ = prefill_compute_us_ = resident_window_bytes_ = 0;
+            prefill_bytes_ = prefill_compute_us_ = peer_wait_us_ = resident_window_bytes_ = 0;
             outside_ = false;
             std::fill(seen_.begin(), seen_.end(), 0);
             read_bytes.clear();
@@ -714,8 +715,11 @@ public:
                         std::memcpy(window_buf.data(), &window, sizeof window);
                         std::memcpy(window_buf.data() + sizeof window, host_, rows * bytes_);
                         tx_.send(req, window_buf.data());
+                        const auto pw_t0 = std::chrono::steady_clock::now();
                         adapt.peer_wait();
                         const auto response = rx_.receive(reply.data(), reply.size());
+                        peer_wait_us_ += std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - pw_t0).count();
                         check_reply(req, response);
                         std::memcpy(&verdict, reply.data(), sizeof verdict);
                         check_verdict(window, rows, verdict);
@@ -754,8 +758,13 @@ public:
                     measured(input, steps_);
                     const auto req = frame(Kind::activation, cut_, steps_, input, bytes_);
                     tx_.send(req, host_);
-                    if (steps_ + 1 >= prompt.size()) adapt.peer_wait();
+                    const bool decoding_step = steps_ + 1 >= prompt.size();
+                    const auto pw_t0 = std::chrono::steady_clock::now();
+                    if (decoding_step) adapt.peer_wait();
                     check_reply(req, rx_.receive(&picked, sizeof picked));
+                    if (decoding_step)
+                        peer_wait_us_ += std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - pw_t0).count();
                     adapt.flush();
                     require(valid_id(picked), "Tail returned an invalid token ID");
                     live_.push_back(input);
@@ -793,8 +802,14 @@ public:
                 tx_.send(frame(Kind::begun, cut_, steps_, -1, 0), nullptr);
                 const auto room = tail_buffer.size() * sizeof(float);
                 auto* incoming = reinterpret_cast<uint8_t*>(tail_buffer.data());
+                bool tail_wait_active = false;
+                std::chrono::steady_clock::time_point tail_wait_t0{};
                 for (;;) {
                     const auto req = rx_.receive(incoming, room, frame_timeout);
+                    if (tail_wait_active && (req.kind == Kind::window || req.kind == Kind::activation))
+                        peer_wait_us_ += std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - tail_wait_t0).count();
+                    tail_wait_active = false;
                     adapt.flush();
                     require(req.cut == cut_ && req.position == steps_, "Noncontiguous resident position or wrong layer boundary");
                     if (req.kind == Kind::finish) { finish_tail(); break; }
@@ -843,6 +858,8 @@ public:
                         std::memcpy(reply.data(), &verdict, sizeof verdict);
                         const auto returned = payload_bytes(sizeof(Verdict), verdict.keep, drafter->feedback_bytes);
                         tx_.send(frame(Kind::verdict, cut_, steps_, req.input, returned), reply.data());
+                        tail_wait_t0 = std::chrono::steady_clock::now();
+                        tail_wait_active = true;
                         adapt.peer_wait();
                         live_.insert(live_.end(), window.tokens, window.tokens + verdict.keep);
                         read_bytes.push_back(source.file_read_bytes() - before);
@@ -857,6 +874,8 @@ public:
                         const int32_t picked = measured(req.input, steps_);
                         require(valid_id(picked), "Invalid argmax in the tail stage");
                         tx_.send(frame(Kind::token, cut_, steps_, req.input, sizeof picked), &picked);
+                        tail_wait_t0 = std::chrono::steady_clock::now();
+                        tail_wait_active = true;
                         adapt.peer_wait();
                         live_.push_back(req.input);
                         ++steps_;
@@ -867,6 +886,7 @@ public:
             if (stats.windows) std::printf("SHM_SPEC %u %u %u %llu %llu\n", stats.windows, stats.proposed, stats.accepted,
                                           static_cast<unsigned long long>(stats.bytes), static_cast<unsigned long long>(stats.feedback));
             adapt.report();
+            std::printf("SHM_PEER_WAIT %llu\n", static_cast<unsigned long long>(peer_wait_us_));
             report(read_bytes);
         }
     }

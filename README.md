@@ -11,10 +11,13 @@ configurable layer splits (`cut`), context/KV settings, per-host expert
 placement, optional vision and DFlash2, a separate monitor, and one-click
 preflight + auto-sizing via `tunnel-doctor.py`.
 
-The Windows workers are built from [Strata v0.2.24](https://github.com/Niko1221/Strata/releases/tag/v0.2.24)
-at `70ac2f2`. Qwen uses bridge protocol v9 (with per-host dynamic RAM↔VRAM expert
-swaps, PCIe DMA miss sharing, multi-core CPU expert pools, DFlash2 `spec_width=2..8`
-with prefill prompt-tap ingestion, and vision-history DFlash2 decode) and Hy4 uses H4L3.
+The Windows workers are built from [Strata v0.2.28](https://github.com/Niko1221/Strata/releases/tag/v0.2.28)
+at `e654c315` (`strata 0.1.75.0`). Qwen uses bridge protocol v9 (with per-host dynamic RAM↔VRAM expert
+swaps `adapt=4x32`, PCIe DMA miss sharing, multi-core CPU expert pools, DFlash2 `spec_width=2..8`
+with prefill prompt-tap ingestion, vision-history DFlash2 decode, full `/metrics` observability
+including `hit_rate`, `pcie_share`, `ram_blobs`, `file_blobs`, `peer_wait_ms`, `adapt_blocked_ms`,
+`ms_per_window`, `avg_unique_experts_per_layer`, and opt-in speed modes via `--route-prior` /
+`--route-tail-skip`) and Hy4 uses H4L3.
 
 | Model family | Released dual-host support |
 | --- | --- |
@@ -61,8 +64,8 @@ python tunnel-doctor.py --simulate --quant q4_k_xl --head-vram-gib 22.5 --head-r
 ```bat
 git clone https://github.com/dongzn2017/Strata-Tunnel.git
 cd Strata-Tunnel
-git clone --branch v0.2.24 https://github.com/Niko1221/Strata.git upstream
-git -C upstream checkout --detach 70ac2f24647cbd6c645de9e8916ea30435aa9f86
+git clone --branch v0.2.28 https://github.com/Niko1221/Strata.git upstream
+git -C upstream checkout --detach e654c31512de7dce66cd767c210ffb28d8e26fb9
 call build-shm-engine.cmd
 call build-shm-engine.cmd sm86
 python -m pip install -r upstream\terminal\requirements.txt
@@ -120,9 +123,11 @@ curl http://127.0.0.1:8080/v1/models
 | `--spec-width N` | DFlash2 验证窗口宽度（`2–8`，推荐 `4`），配合 `--no-spec-split` 关闭拆分窗口开销。 |
 | `--draft-conf N` | DFlash2 提议候选的最低置信度，默认 `0.7`，范围 `0–1`。提高它会减少低置信度提议。 |
 | `--pool-workers N` | 两端 CPU 专家线程池工作线程数（推荐 `物理核数 - 1`，如 6 核设 `5`；也可按 `head_pool_workers` / `tail_pool_workers` 分设）。 |
-| `--adapt-every N`、`--adapt-swaps N` | 每台机器本段内的 RAM↔VRAM 动态专家换入周期与单轮最大换入数（推荐 `4` / `16`，隐藏在对端等待窗口内）。 |
+| `--adapt-every N`、`--adapt-swaps N` | 每台机器本段内的 RAM↔VRAM 动态专家换入周期与单轮最大换入数（推荐 `4` / `32`，隐藏在对端等待窗口内）。 |
 | `--pcie-frac F` | 本端 RAM 专家 miss 通过 PCIe DMA 交给 GPU 分担的比例（推荐主机 `0.25`、从机 `0.20`，配合 `partial_pin_gib` 启用 WDDM 部分锁页）。 |
 | `--l2-prefetch` | 开启 Strata L2 预取与 DFlash2 PDL（`STRATA_L2_PF=1` + `STRATA_DF_PDL=1`）。 |
+| `--route-prior F` | 可选有损极速开关：`STRATA_ROUTE_PRIOR` 显存常驻专家路由偏置（默认 `0` 无损；设 `1.5` 轻度偏置、5070+3060 5GbE 实测 69–84 tok/s）。 |
+| `--route-tail-skip N` | 可选有损尾部专家跳过：`STRATA_ROUTE_TAIL_SKIP`（默认 `0` 关闭；如设 `7` 配合 `--route-prior 2.0` 可达 73–84+ tok/s，设 `5` 配合 `3.0` 峰值 96.6 tok/s）。 |
 | `--head-experts N`、`--tail-experts N` | 两端固定放到显存的专家数（上限已放开至本段全部专家，适配 24 GB / 32 GB 大显存卡）。 |
 | `--head-ram-gib N`、`--tail-ram-gib N` | 两端用于专家权重的 RAM 预算，单位 GiB。引擎根据实际可用 RAM 设上限，启动时检查本端所有专家都已驻留。 |
 
@@ -153,8 +158,8 @@ matches the tested profile. Put the DFlash2 selector pack and its draft
 vocabulary on the 5070.
 
 ```powershell
-git clone --branch v0.2.24 https://github.com/Niko1221/Strata.git upstream
-git -C upstream checkout --detach 70ac2f24647cbd6c645de9e8916ea30435aa9f86
+git clone --branch v0.2.28 https://github.com/Niko1221/Strata.git upstream
+git -C upstream checkout --detach e654c31512de7dce66cd767c210ffb28d8e26fb9
 .\build-shm-engine.cmd
 .\build-shm-engine.cmd sm86
 ```

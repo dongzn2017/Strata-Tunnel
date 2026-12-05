@@ -1,6 +1,7 @@
 """Serve any configured two-host Strata Tunnel split through Strata's OpenAI-compatible API."""
 
 import argparse
+import collections
 import hashlib
 try:
     import msvcrt
@@ -88,6 +89,7 @@ class DualEngine:
         vision_meta = cluster.model['vision']
         self.image_pad = int(vision_meta['image_pad_token'])
         self.embedding_width = int(vision_meta['embedding_width'])
+        self.history_extra = collections.deque(maxlen=500)
         self.info = {
             'version': 'strata-tunnel-resident',
             'images': int(vision_enabled),
@@ -134,6 +136,21 @@ class DualEngine:
                 self.last = self.cluster.generate(work, items.put, grid, embeddings)
                 self.reused = self.last['reused']
                 self.info['requests_served'] = self.last['request']
+                self.history_extra.append({
+                    'request_seq': self.last.get('request'),
+                    'peer_wait_ms': self.last.get('peer_wait_ms'),
+                    'head_peer_wait_ms': self.last.get('head_peer_wait_ms'),
+                    'tail_peer_wait_ms': self.last.get('tail_peer_wait_ms'),
+                    'adapt_blocked_ms': self.last.get('adapt_blocked_ms'),
+                    'head_adapt_blocked_ms': self.last.get('head_adapt_blocked_ms'),
+                    'tail_adapt_blocked_ms': self.last.get('tail_adapt_blocked_ms'),
+                    'ms_per_window': self.last.get('ms_per_window'),
+                    'tokens_per_window': self.last.get('tokens_per_window'),
+                    'accept_rate': self.last.get('accept_rate'),
+                    'avg_unique_experts_per_layer': self.last.get('avg_unique_experts_per_layer'),
+                    'head': self.last.get('head_stats'),
+                    'tail': self.last.get('tail_stats'),
+                })
             except Exception as error:
                 print(f'Dual request {self.cluster.folder.name} failed: {error}', flush=True)
                 items.put(EngineDied(f'Dual request failed. See {self.cluster.folder.name}: {error}'))
@@ -185,6 +202,10 @@ def main():
                         help='enable Strata v0.2.24 deterministic mode (STRATA_DETERMINISTIC=1)')
     parser.add_argument('--l2-prefetch', action=argparse.BooleanOptionalAction, default=None,
                         help='enable L2 weight prefetch + PDL overlap on supported GPUs')
+    parser.add_argument('--route-prior', type=float,
+                        help='opt-in lossy residency-biased routing bonus lambda (0=off, e.g. 1.0-2.0 for speed mode)')
+    parser.add_argument('--route-tail-skip', type=int,
+                        help='opt-in lossy tail expert skip rank (0=off, 1-9 skips missed experts at rank>=R)')
     parser.add_argument('--vision', action=argparse.BooleanOptionalAction, default=None,
                         help='enable configured vision assets or start a text-only API with --no-vision')
     for role in ('head', 'tail'):
@@ -203,6 +224,7 @@ def main():
     for key in ('cut', 'context', 'kv_format', 'kv_resident', 'vram_reserve_mib', 'model_id',
                 'prefill_batch', 'drafting', 'draft_conf', 'spec_width', 'spec_split',
                 'pool_workers', 'adapt_every', 'adapt_swaps', 'pcie_frac', 'deterministic', 'l2_prefetch',
+                'route_prior', 'route_tail_skip',
                 'head_experts', 'tail_experts', 'head_ram_gib', 'tail_ram_gib',
                 'head_pool_workers', 'tail_pool_workers', 'head_adapt_every', 'tail_adapt_every',
                 'head_adapt_swaps', 'tail_adapt_swaps', 'head_pcie_frac', 'tail_pcie_frac',
@@ -299,7 +321,38 @@ def main():
             if not eos_ids:
                 raise RuntimeError('Tokenizer vocabulary is missing standard EOS tokens (<|im_end|>, <|endoftext|>)')
             engine = DualEngine(cluster, eos_ids, HOLD_KEY, vision is not None)
-            service = Service(engine, tokenizer, template, model_id, vision, sampling_defaults={'temperature': 0})
+
+            class TunnelService(Service):
+                def metrics(self, all_requests=False):
+                    snap = super().metrics(all_requests=all_requests)
+                    extras = list(engine.history_extra)
+                    reqs = snap.get('requests')
+                    if isinstance(reqs, list) and extras:
+                        # /metrics lists newest request first; history_extra appends oldest->newest
+                        enriched = []
+                        rev_extras = list(reversed(extras))
+                        for idx, item in enumerate(reqs):
+                            if isinstance(item, dict) and idx < len(rev_extras):
+                                extra = rev_extras[idx]
+                                item = {
+                                    **item,
+                                    'peer_wait_ms': extra['peer_wait_ms'],
+                                    'adapt_blocked_ms': extra['adapt_blocked_ms'],
+                                    'ms_per_window': extra['ms_per_window'],
+                                    'avg_unique_experts_per_layer': extra['avg_unique_experts_per_layer'],
+                                    'tokens_per_window': extra['tokens_per_window'],
+                                    'accept_rate': extra['accept_rate'],
+                                    'tunnel_stages': {'head': extra['head'], 'tail': extra['tail']},
+                                }
+                            enriched.append(item)
+                        snap['requests'] = enriched
+                        snap['tunnel'] = {
+                            'cut': cut, 'layers': layers,
+                            'last_request': extras[-1],
+                        }
+                    return snap
+
+            service = TunnelService(engine, tokenizer, template, model_id, vision, sampling_defaults={'temperature': 0})
             service.shared = {'max_tokens': DEFAULT_OUTPUT, 'temperature': 0}
             service.offline = True
             service.max_queue = 1
