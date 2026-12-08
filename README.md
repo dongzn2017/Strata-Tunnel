@@ -23,9 +23,25 @@ including `hit_rate`, `pcie_share`, `ram_blobs`, `file_blobs`, `peer_wait_ms`, `
 | --- | --- |
 | Qwen3.8-Flash-Next | Q4_K_XL v3.1 resident text/vision API and validated IQ3_XXS v3.1 benchmarks. Other compatible Flash-Next quants have model-dependent placement and validation. |
 | Hy4 Flash | **SQ-96 text API** on Windows CUDA, pipelined prefill, prefix reuse, Q8/FP16 KV and optional DFly2. |
-| Edge0 120B / 145B | Separate model and engine fork. Dual-host integration is open. |
+| Edge0 120B / 145B | **v0.5.1 experimental**: Windows CMD dual-host resident OpenAI API (`start-edge0-dual.cmd` + `serve-edge0-dual.py`) with built-in `/status` live monitor UI and `/capabilities`. Engineering pipeline runs stably (`33–43 tok/s` across 24 turns on 5070 + 3060 5GbE), **but real-world PRISM-9 Round 1 quality is not ideal** (no light reflection or refraction). |
 
-[Hy4 CMD setup](docs/deployment.md#hy4-windows-双机) · [技术报告：Qwen → Hy4、状态交换和网络实测](docs/deployment.md#双机技术报告)
+[Hy4 CMD setup](docs/deployment.md#hy4-windows-双机) · [技术报告：Qwen → Hy4、状态交换和网络实测](docs/deployment.md#双机技术报告) · [Edge0-145B 双机实测与 PRISM-9 复盘](https://www.parisberries.com/zh-hans/articles/strata-tunnel-v051-edge0-dual-host-2026-12-08/)
+
+### Edge0-145B 双机实验支持（v0.5.1 · CMD 启动 + 内置监控）
+
+> **实测结论说明（实验性支持）**：`v0.5.1` 已打通 **Edge0-145B-q3k** 在双 Windows 主机（5GbE 直连）上的常驻双机推理链路、OpenAI 兼容 API（含 `reasoning_content` / `<tool_call>` / `/capabilities`）以及内置 `/status` 实时监控网页；在 RTX 5070 + RTX 3060（Cut 32/16、Q8 Dense、64K、q4_0 KV）上连续跑完 24 轮代理任务、上下文拉到 42K 时仍保持 `33–43 tok/s`、双卡热专家 `5,354 E`、SSD 专家读取 `0 B`。**但需要坦诚说明：该模型在 PRISM-9 第一轮实测中生成质量并不理想**——它是目前测过的所有大小模型里唯一一个第一轮输出没有任何光线反射/折射效果的模型，因此仅作为实验性支持提供，不建议作为主力代码模型替代 Qwen3.8-Flash-Next 或 Hy4 Flash。
+
+```bat
+copy examples\edge0.example.json .local\edge0.json
+rem 编辑 .local\edge0.json 填入两端模型目录、CUDA 13 DLL 目录、引擎路径和从机 SSH 信息
+
+rem 启动双机常驻 API（默认 :8081/v1）+ 内置实时监控界面（:8081/status）
+start-edge0-dual.cmd --cut 32 --latent 8 --context 65536 --kv q4_0 --head-ple-io mmap
+```
+
+- **OpenAI API**：`http://127.0.0.1:8081/v1`（局域网 `http://<HOST_IP>:8081/v1`）
+- **实时监控界面**：`http://127.0.0.1:8081/status`（展示两端 VRAM / RAM、GPU 温度、热专家数、实时 tok/s、TTFT、MTP 接受率与近期请求历史）
+- **引擎构建**：`build-edge0-tunnel.cmd 120-real`（Head）/ `build-edge0-tunnel.cmd 86-real`（Tail）
 
 For Qwen, start with `python tunnel-doctor.py` and the [deployment guide](docs/deployment.md)
 for the two host roles, CUDA 13+ runtime checks, SSH/SFTP setup, required ports,

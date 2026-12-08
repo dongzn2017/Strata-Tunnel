@@ -1,0 +1,17 @@
+{
+  "model_id": "edge0-145b-q3k",
+  "head_model_dir": "D:/Models/Edge0-145B-q3k",
+  "tail_model_dir": "D:/Models/Edge0-145B-q3k",
+  "head_engine": "artifacts/edge0-sm120/strata.exe",
+  "head_bridge": "artifacts/shm-tools/strata_bridge.exe",
+  "head_cuda_dll_dir": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.0/bin/x64",
+  "tail_cuda_dll_dir": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.0/bin/x64",
+  "tail_dir": "D:/Edge0-Tunnel",
+  "tail_python": "python",
+  "tools_dir": "upstream/edge0-strata/tools",
+  "ssh_user": "user",
+  "ssh_key": "C:/Users/user/.ssh/id_ed25519",
+  "tail_ip": "10.77.0.2",
+  "bridge_port": 55009,
+  "lan_ip": ""
+}
