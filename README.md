@@ -28,52 +28,82 @@ including `hit_rate`, `pcie_share`, `ram_blobs`, `file_blobs`, `peer_wait_ms`, `
 
 [Project Maya 双机详细部署、实测与调优报告](README-MAYA-DUAL.md) · [Hy4 CMD setup](docs/deployment.md#hy4-windows-双机) · [技术报告：Qwen → Hy4、状态交换和网络实测](docs/deployment.md#双机技术报告) · [Edge0-145B 双机实测与 PRISM-9 复盘](https://www.parisberries.com/zh-hans/articles/strata-tunnel-v051-edge0-dual-host-2026-12-08/)
 
-### DeepSeek-V4.1-Flash 双机支持（v0.6.0 · Project Maya + Win/Linux 副机 + `:8081` 局域网网桥）
+### DeepSeek-V4.1-Flash 双机支持（v0.6.0 · 最后一版 Win+Win · Win+Linux 实验版 · `:8081` 局域网网桥）
 
-`v0.6.0` 新增基于 [Project Maya](https://github.com/Niko1221/project-maya) 的 **DeepSeek-V4.1-Flash**（`UD-IQ1_M` / `UD-IQ2_XXS` + `DSpark-XS2`）配置化双机运维工具链，原生支持 **Win + Win**（默认）与 **Win + Linux** 副机拓扑，并内置面向局域网客户端的 **`:8081` 兼容监控与转发网桥（`maya_lan_bridge.py`）**。
+> **重要版本路线声明 / Version Roadmap Notice**
+> - **`v0.6.0` 是最后一个支持 `Win + Win` 双机的版本**；从下一个版本起，项目将全面转向 **`Win + Linux`** 与 **`Linux + Linux`**（Linux 原生 `O_DIRECT`、无 WDDM 驱动开销、更易用 RAID-0 与 `gpu-unlock`）。
+> - 本版本中 **`Win + Win` 为完整保留版**，**`Win + Linux` 为实验版（Experimental）**，脚本已按 `peer.platform` 自动分流。
+> - **写给 AI 助手与排错者**：下方每一步均写明了「**在做什么 / 验收信号 / 失败排查**」，部署遇到卡点时可直接把本段和报错日志交给 AI 助手逐步修复。
 
-#### 1. 准备配置文件（Win + Win 默认 / Win + Linux 可选）
+`v0.6.0` 新增基于 [Project Maya](https://github.com/Niko1221/project-maya) 的 **DeepSeek-V4.1-Flash**（`UD-IQ1_M` / `UD-IQ2_XXS` + `DSpark-XS2`）配置化双机运维工具链，并内置面向局域网客户端的 **`:8081` 兼容监控与转发网桥（`maya_lan_bridge.py`）**。
+
+#### 第 1 步：准备两台机器的底层前提（网络 + SSH 免密 + 引擎二进制）
+- **在做什么**：
+  1. **直连网口静态 IP**（如主节点 `10.77.0.1/30`、副节点 `10.77.0.2/30`，MTU 保持一致 `1500`，关闭网卡节能 EEE，避免掉速到百兆/千兆）；
+  2. **SSH 免密登录**：主节点可用 `ssh -i <私钥> <user>@10.77.0.2 "echo OK"` 无需输密码直接返回 `OK`（重装系统后若报 `REMOTE HOST IDENTIFICATION HAS CHANGED`，用 `ssh-keygen -R 10.77.0.2` 清旧指纹）；
+  3. **两端编译好对应显卡架构的 `maya-ds4`**：例如主节点 `sm_120`（RTX 5070）、副节点 `sm_86`（RTX 3060），CUDA 13+（Linux 上若默认 GCC 过新，CMake 传 `-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13`）。
+- **验收信号**：主节点免密 SSH 能调通副节点 `nvidia-smi` 且副节点能执行 `maya-ds4 --help`。
+
+#### 第 2 步：生成 `.local\maya-dual.json`（解耦所有硬编码路径与 IP）
+- **在做什么**：复制对应拓扑的配置模板到 `.local\maya-dual.json`（该目录已 gitignore，不污染仓库），把双机 IP、SSH 私钥、Python 路径、`maya-ds4` 路径、模型 Pack 目录集中填好。
 ```bat
 mkdir .local 2>nul
-rem Win + Win 双机（默认推荐模板）：
+rem Win + Win 双机（最后一个 Win+Win 版本默认模板）：
 copy examples\maya-dual.example.json .local\maya-dual.json
 
-rem 若副机为 Linux（Ubuntu + CUDA 13），使用 Linux 副机模板（peer.platform = "linux"）：
+rem Win + Linux 副机（实验版，配置中 peer.platform = "linux"）：
 rem copy examples\maya-dual.linux-peer.example.json .local\maya-dual.json
 ```
-编辑 `.local\maya-dual.json`，填入主副机的局域网 IP（`lan_ip`）、直连网口 IP（`link_ip`，如 `10.77.0.1` / `10.77.0.2`）、SSH 账号与免密私钥路径、`maya-ds4` 可执行文件路径、模型 Pack 目录及 CUDA 13 路径。
+- **常见排错**：Linux 副机必须设置 `"platform": "linux"` 且所有 `peer.*` 路径使用 POSIX 斜杠（如 `/home/vic/maya-ds4/maya-ds4`）；Win 副机省略 `platform` 或设为 `"windows"`。
 
-#### 2. 体检、5GbE 跨机同步与一键启停
+#### 第 3 步：双机全量体检（`maya-doctor.py`）
+- **在做什么**：在不启动推理的前提下，一次性检查双端活跃网卡速率、直连 SSH RTT、双端 GPU 显存与 PCIe 链路、`lane-times.txt` 状态，以及双端 `--pack-info` 专家布局是否完全一致。
 ```bat
-rem 1. 双机体检：检查双端网卡协商速率、SSH RTT、GPU/PCIe/lane-times.txt 及双端 --pack-info 一致性
 python maya-doctor.py
+```
+- **验收信号**：输出 `Summary: OK=10  WARN=0  FAIL=0` 且 `pack.parity` 显示 `Host and peer packs match.`。
+- **常见排错**：
+  - 若 `peer.pack` 报 `DEAD PACK` / `model_dir ... is not there`：说明副机 `maya-ds4/ds4.txt` 里的 `model_dir` 还是主机盘符（如 `D:\Models\...`），跑一次 `python maya-sync.py --pack-only` 会自动改写成副机实际路径；
+  - 若 `peer.lane` 提示 `lane=off`：删掉副机 `maya-ds4/lane-times.txt` 让引擎下次启动重测 PCIe 带宽；
+  - 若网卡掉到 `100 Mbps`：检查水晶头、关闭 EEE 与 Windows 网卡属性 `WolShutdownLinkSpeed`。
 
-rem 2. 5GbE 明文直连高速同步（TCP 55009，自动剥离 e_drive/ 并改写副机 ds4.txt 的 model_dir）
+#### 第 4 步：5GbE 直连同步模型与元数据（`maya-sync.py`）
+- **在做什么**：通过 SSH 在副机临时拉起一个监听 `10.77.0.2:55009` 的明文 TCP 接收端，绕过 Windows `scp` 单核加解密瓶颈跑满 5GbE（实测 `450–593 MB/s`）；同时自动剥离 `tensors.txt` 里的 `e_drive/` 前缀、按副机平台改写 `ds4.txt` 的 `model_dir` 并做 `--pack-info` 验收。
+```bat
+rem 传权重 + 元数据（副机已有 >100GB Engram 分片时加 --skip-engram 跳过）
 python maya-sync.py --skip-engram
 
-rem 3. 可选：自动扫描最佳切层并拆解主/副/网络耗时占比
-python maya-tune-cut.py --cuts 10,11,12 --preset fast
+rem 仅同步 pack 元数据与修正 ds4.txt / tensors.txt
+python maya-sync.py --pack-only
+```
+- **验收信号**：输出 `[SYNC DONE]` 且 `[PEER] pack-info: the pack can load`。
 
-rem 4. 一键启动双机服务（默认 fast 预设：A 11:29, --experts 5, disk_skip_w=0.25, 128K, effort=15, think=1024）
+#### 第 5 步：一键启停双机推理集群与三档预设（`Start-Maya-Dual.cmd` / `Stop-Maya-Dual.cmd`）
+- **在做什么**：`serve-maya-dual.py` 按顺序完成 4 件事：① 清理双端旧进程 → ② 通过 SSH 向副机写入 `remote_front_agent.py` 并生成本地 stdio 垫片 `maya_3060_front_shim.py` → ③ 在主节点启动后段 Part Server（`10.77.0.1:8092`，负责 `11..39` 层 + Head + DSpark）→ ④ 启动主节点 WebUI/API（`:8080`）并通过 SSH 拉起副机前段（`0..10` 层），同时拉起 `:8081` 局域网网桥。
+```bat
+rem 默认启动（fast 预设：A 11:29, --experts 5, disk_skip_w=0.25, 128K, effort=15, think=1024, loop_max=2）
 Start-Maya-Dual.cmd
-rem 切换预设（fast / balanced / full）或长上下文分块：
+rem 切换预设（fast / balanced / full）或长上下文 8192 分块：
 rem Start-Maya-Dual.cmd --preset balanced
 rem Start-Maya-Dual.cmd --preset full --long-ctx
 
-rem 5. 一键停机并自动清理主副机双端残留进程（Win 用 taskkill / Linux 用 pkill）
+rem 可选：自动扫描不同切层（10/11/12）并拆解主/副/网络耗时占比
+rem python maya-tune-cut.py --cuts 10,11,12 --preset fast
+
+rem 一键停机并自动清理主副机双端残留进程（Win 用 taskkill / Linux 用 pkill）
 Stop-Maya-Dual.cmd
 ```
+- **验收信号**：终端打印 `[READY] WebUI`、`[READY] API`、`[READY] LAN 8081`；若超时或早退，直接把 `.local/maya-dual-part.log`、`.local/maya-dual-front.log`、`.local/maya-dual-server.log` 交给 AI 助手即可精准定位。
 
-#### 3. 局域网端点与 `:8081` 兼容网桥（`maya_lan_bridge.py`）
-`Start-Maya-Dual.cmd` 启动主节点 `:8080` WebUI/API 后，默认会自动拉起 `:8081` 局域网兼容网桥（加 `--no-lan-bridge` 可关闭）：
-- **WebUI / 实时监控**：`http://<HOST_LAN_IP>:8080/` · `http://<HOST_LAN_IP>:8080/#monitor`
-- **主 OpenAI / Anthropic API**：`http://<HOST_LAN_IP>:8080/v1`（`/v1/chat/completions`、`/v1/messages`）
-- **`:8081` 局域网网桥**（仅放行本机与同网段 LAN `/24` 客户端，提供统一 `/capabilities`、`/metrics` 实时聚合与 `/v1` 透明代理，兼容第三台机器的 Agent / 监控面板）：
-  - `http://<HOST_LAN_IP>:8081/capabilities`
-  - `http://<HOST_LAN_IP>:8081/metrics`
-  - `http://<HOST_LAN_IP>:8081/v1`
-- **附带单卡极速启动器（Basalt + Qwen4-35B-A3B）**：`Start-Basalt-Qwen4.cmd` / `Stop-Basalt-Qwen4.cmd`（同样复用 `:8081` 局域网网桥）。
-- **上游思考回溯熔断补丁**：`patches/maya-think-loop-breaker.patch`（`MAYA_DS4_THINK_LOOP_MAX` 与请求级 `thinking_budget` 覆盖）。
+#### 第 6 步：局域网接入与 `:8081` 兼容网桥（`maya_lan_bridge.py`）
+- **在做什么**：主服务 `:8080` 提供原生 WebUI 与 OpenAI/Anthropic API；`:8081` 网桥为局域网内其他机器（Agent、监控脚本等）提供统一格式的 `/capabilities`、`/metrics` 实时聚合和 `/v1` 透明代理，并默认只放行本机 `127.0.0.0/8` 与主机同网段 `/24` IP（加 `--no-lan-bridge` 可关闭）。
+- **端点清单**：
+  - **WebUI / 实时监控**：`http://<HOST_LAN_IP>:8080/` · `http://<HOST_LAN_IP>:8080/#monitor`
+  - **主 OpenAI / Anthropic API**：`http://<HOST_LAN_IP>:8080/v1`（`/v1/chat/completions`、`/v1/messages`）
+  - **`:8081` 局域网网桥**：`http://<HOST_LAN_IP>:8081/capabilities` · `http://<HOST_LAN_IP>:8081/metrics` · `http://<HOST_LAN_IP>:8081/v1`
+- **附带组件**：
+  - **单卡极速启动器（Basalt + Qwen4-35B-A3B）**：`Start-Basalt-Qwen4.cmd` / `Stop-Basalt-Qwen4.cmd`（同样复用 `:8081` 局域网网桥）。
+  - **思考回溯熔断补丁**：`patches/maya-think-loop-breaker.patch`（`MAYA_DS4_THINK_LOOP_MAX` 与请求级 `thinking_budget` 覆盖）。
 
 详细实测数据与架构拆解见 [README-MAYA-DUAL.md](README-MAYA-DUAL.md)。
 
