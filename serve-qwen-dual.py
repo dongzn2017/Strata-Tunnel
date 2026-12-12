@@ -208,6 +208,8 @@ def main():
                         help='opt-in lossy tail expert skip rank (0=off, 1-9 skips missed experts at rank>=R)')
     parser.add_argument('--vision', action=argparse.BooleanOptionalAction, default=None,
                         help='enable configured vision assets or start a text-only API with --no-vision')
+    parser.add_argument('--thinking-budget', type=int, default=2048,
+                        help='default reasoning_budget_tokens cap for Qwen 3.8 Flash Next (default: 2048; 0 disables)')
     for role in ('head', 'tail'):
         parser.add_argument(f'--{role}-experts', type=int, help=f'fixed number of {role} GPU experts')
         parser.add_argument(f'--{role}-ram-gib', type=int, help=f'RAM budget in GiB for the {role} experts')
@@ -354,10 +356,14 @@ def main():
 
             service = TunnelService(engine, tokenizer, template, model_id, vision, sampling_defaults={'temperature': 0})
             service.shared = {'max_tokens': DEFAULT_OUTPUT, 'temperature': 0}
+            service.reasoning_budget_configured = True
+            service.reasoning_budget_tokens = max(0, int(args.thinking_budget))
             service.offline = True
             service.max_queue = 1
             service.gpu_index = 0
             service.terminal_topology_mode = f'two hosts, {cut}/{layers - cut} split'
+            if service.reasoning_budget_tokens > 0:
+                print(f'Thinking budget: {service.reasoning_budget_tokens} tokens (default cap)', flush=True)
             httpd = serve(service, host='127.0.0.1', port=args.port)
             state('ready', head_pid=cluster.head.pid, tail_pid=cluster.tail_pid)
             print(f'Dual API ready at http://127.0.0.1:{httpd.server_address[1]}/v1', flush=True)

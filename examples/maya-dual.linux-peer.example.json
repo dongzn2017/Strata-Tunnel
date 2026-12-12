@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "scheme": "A",
+  "front_layers": 11,
+  "model_name": "deepseek-v4.1-flash",
+  "host": {
+    "name": "primary-5070",
+    "lan_ip": "192.168.0.157",
+    "link_ip": "10.77.0.1",
+    "part_port": 8092,
+    "http_host": "0.0.0.0",
+    "http_port": 8080,
+    "lan_bridge_port": 8081,
+    "upstream_dir": "upstream/project-maya",
+    "exe": "upstream/project-maya/build/maya-ds4.exe",
+    "pack_dir": "D:/Models/ds4-iq1m/maya-ds4",
+    "tokenizer_dir": "D:/Models/ds4-iq1m/maya-ds4/tokenizer",
+    "cuda_path": "D:/WorkSpace/LocalLlama/runtime/cuda-13.0.1",
+    "reserve_mib": 600,
+    "store_room_gb": 4,
+    "dense_req": "q5_k",
+    "cpu_threads": 10
+  },
+  "peer": {
+    "name": "secondary-3060-linux",
+    "platform": "linux",
+    "lan_ip": "192.168.0.80",
+    "link_ip": "10.77.0.2",
+    "sync_port": 55009,
+    "ssh_user": "vic",
+    "ssh_key": "C:/Users/YourUser/.ssh/id_ed25519_ai_worker",
+    "python_exe": "/home/vic/project-maya/.venv/bin/python",
+    "work_dir": "/home/vic/maya-ds4",
+    "exe": "/home/vic/maya-ds4/maya-ds4",
+    "pack_dir": "/home/vic/models/ds4-iq1m/maya-ds4",
+    "reserve_mib": 800,
+    "store_room_gb": 6,
+    "cpu_threads": 10
+  },
+  "defaults": {
+    "preset": "fast",
+    "prefill_chunk": 4096,
+    "max_context": 131072,
+    "max_tokens": 16384,
+    "experts": 5,
+    "disk_skip_w": 0.25,
+    "reasoning_effort": "15",
+    "thinking_budget": 1024,
+    "think_loop_max": 2,
+    "keep_thinking": true,
+    "sampling": {
+      "temperature": 0.6,
+      "top_p": 0.95,
+      "min_p": 0.05,
+      "presence_penalty": 0.4
+    }
+  }
+}

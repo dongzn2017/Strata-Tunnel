@@ -21,11 +21,61 @@ including `hit_rate`, `pcie_share`, `ram_blobs`, `file_blobs`, `peer_wait_ms`, `
 
 | Model family | Released dual-host support |
 | --- | --- |
-| Qwen3.8-Flash-Next | Q4_K_XL v3.1 resident text/vision API and validated IQ3_XXS v3.1 benchmarks. Other compatible Flash-Next quants have model-dependent placement and validation. |
+| DeepSeek-V4.1-Flash (Project Maya) | **v0.6.0**: Dual-host `Scheme A` (`11:29` default) over direct Ethernet (5GbE/2.5GbE) with **Win + Win** (default) and **Win + Linux** peer support, config-driven presets (`fast` / `balanced` / `full`), `DSpark-XS2` speculative drafting, `MAYA_DS4_DISK_SKIP_W` cold-expert skipping, thinking-loop breaker patch, `maya-doctor.py` / `maya-sync.py` / `maya-tune-cut.py`, and `:8081` LAN compatibility & monitoring bridge (`15–21 tok/s` on RTX 5070 + RTX 3060, 128K ctx). |
+| Qwen3.8-Flash-Next | Q4_K_XL v3.1 resident text/vision API (`--thinking-budget` default 2048) and validated IQ3_XXS v3.1 benchmarks. Other compatible Flash-Next quants have model-dependent placement and validation. |
 | Hy4 Flash | **SQ-96 text API** on Windows CUDA, pipelined prefill, prefix reuse, Q8/FP16 KV and optional DFly2. |
 | Edge0 120B / 145B | **v0.5.1 experimental**: Windows CMD dual-host resident OpenAI API (`start-edge0-dual.cmd` + `serve-edge0-dual.py`) with built-in `/status` live monitor UI and `/capabilities`. Engineering pipeline runs stably (`33–43 tok/s` across 24 turns on 5070 + 3060 5GbE), **but real-world PRISM-9 Round 1 quality is not ideal** (no light reflection or refraction). |
 
-[Hy4 CMD setup](docs/deployment.md#hy4-windows-双机) · [技术报告：Qwen → Hy4、状态交换和网络实测](docs/deployment.md#双机技术报告) · [Edge0-145B 双机实测与 PRISM-9 复盘](https://www.parisberries.com/zh-hans/articles/strata-tunnel-v051-edge0-dual-host-2026-12-08/)
+[Project Maya 双机详细部署、实测与调优报告](README-MAYA-DUAL.md) · [Hy4 CMD setup](docs/deployment.md#hy4-windows-双机) · [技术报告：Qwen → Hy4、状态交换和网络实测](docs/deployment.md#双机技术报告) · [Edge0-145B 双机实测与 PRISM-9 复盘](https://www.parisberries.com/zh-hans/articles/strata-tunnel-v051-edge0-dual-host-2026-12-08/)
+
+### DeepSeek-V4.1-Flash 双机支持（v0.6.0 · Project Maya + Win/Linux 副机 + `:8081` 局域网网桥）
+
+`v0.6.0` 新增基于 [Project Maya](https://github.com/Niko1221/project-maya) 的 **DeepSeek-V4.1-Flash**（`UD-IQ1_M` / `UD-IQ2_XXS` + `DSpark-XS2`）配置化双机运维工具链，原生支持 **Win + Win**（默认）与 **Win + Linux** 副机拓扑，并内置面向局域网客户端的 **`:8081` 兼容监控与转发网桥（`maya_lan_bridge.py`）**。
+
+#### 1. 准备配置文件（Win + Win 默认 / Win + Linux 可选）
+```bat
+mkdir .local 2>nul
+rem Win + Win 双机（默认推荐模板）：
+copy examples\maya-dual.example.json .local\maya-dual.json
+
+rem 若副机为 Linux（Ubuntu + CUDA 13），使用 Linux 副机模板（peer.platform = "linux"）：
+rem copy examples\maya-dual.linux-peer.example.json .local\maya-dual.json
+```
+编辑 `.local\maya-dual.json`，填入主副机的局域网 IP（`lan_ip`）、直连网口 IP（`link_ip`，如 `10.77.0.1` / `10.77.0.2`）、SSH 账号与免密私钥路径、`maya-ds4` 可执行文件路径、模型 Pack 目录及 CUDA 13 路径。
+
+#### 2. 体检、5GbE 跨机同步与一键启停
+```bat
+rem 1. 双机体检：检查双端网卡协商速率、SSH RTT、GPU/PCIe/lane-times.txt 及双端 --pack-info 一致性
+python maya-doctor.py
+
+rem 2. 5GbE 明文直连高速同步（TCP 55009，自动剥离 e_drive/ 并改写副机 ds4.txt 的 model_dir）
+python maya-sync.py --skip-engram
+
+rem 3. 可选：自动扫描最佳切层并拆解主/副/网络耗时占比
+python maya-tune-cut.py --cuts 10,11,12 --preset fast
+
+rem 4. 一键启动双机服务（默认 fast 预设：A 11:29, --experts 5, disk_skip_w=0.25, 128K, effort=15, think=1024）
+Start-Maya-Dual.cmd
+rem 切换预设（fast / balanced / full）或长上下文分块：
+rem Start-Maya-Dual.cmd --preset balanced
+rem Start-Maya-Dual.cmd --preset full --long-ctx
+
+rem 5. 一键停机并自动清理主副机双端残留进程（Win 用 taskkill / Linux 用 pkill）
+Stop-Maya-Dual.cmd
+```
+
+#### 3. 局域网端点与 `:8081` 兼容网桥（`maya_lan_bridge.py`）
+`Start-Maya-Dual.cmd` 启动主节点 `:8080` WebUI/API 后，默认会自动拉起 `:8081` 局域网兼容网桥（加 `--no-lan-bridge` 可关闭）：
+- **WebUI / 实时监控**：`http://<HOST_LAN_IP>:8080/` · `http://<HOST_LAN_IP>:8080/#monitor`
+- **主 OpenAI / Anthropic API**：`http://<HOST_LAN_IP>:8080/v1`（`/v1/chat/completions`、`/v1/messages`）
+- **`:8081` 局域网网桥**（仅放行本机与同网段 LAN `/24` 客户端，提供统一 `/capabilities`、`/metrics` 实时聚合与 `/v1` 透明代理，兼容第三台机器的 Agent / 监控面板）：
+  - `http://<HOST_LAN_IP>:8081/capabilities`
+  - `http://<HOST_LAN_IP>:8081/metrics`
+  - `http://<HOST_LAN_IP>:8081/v1`
+- **附带单卡极速启动器（Basalt + Qwen4-35B-A3B）**：`Start-Basalt-Qwen4.cmd` / `Stop-Basalt-Qwen4.cmd`（同样复用 `:8081` 局域网网桥）。
+- **上游思考回溯熔断补丁**：`patches/maya-think-loop-breaker.patch`（`MAYA_DS4_THINK_LOOP_MAX` 与请求级 `thinking_budget` 覆盖）。
+
+详细实测数据与架构拆解见 [README-MAYA-DUAL.md](README-MAYA-DUAL.md)。
 
 ### Edge0-145B 双机实验支持（v0.5.1 · CMD 启动 + 内置监控）
 

@@ -1,0 +1,100 @@
+diff --git a/serve/server.py b/serve/server.py
+index 41e256b6..c467189d 100644
+--- a/serve/server.py
++++ b/serve/server.py
+@@ -3429,6 +3429,8 @@ class Service:
+         line takes, before anything is sent.  A logit_bias needs an engine that applies it (INFO logit_bias=1): an
+         older one would answer as if it had none."""
+         check_request_sampling(req)
++        if req.get("thinking_budget") is not None:
++            req["thinking_budget"] = maya_quants.check_thinking_budget(req["thinking_budget"])
+         bias = logit_bias_of(req.get("logit_bias"), len(getattr(self.tok, "tokens", None) or ()) or None)
+         if bias and (getattr(self.engine, "info", None) or {}).get("logit_bias") != 1:
+             raise ValueError("logit_bias: this engine does not apply token biases - update Maya (./maya.sh --setup)")
+@@ -5227,6 +5229,15 @@ class Service:
+             else None
+         # Qwen4: a <tool_call> in the reasoning ends it too (GEN think_end_also: the engine's budget ends there), and
+         # the server's own close is not made inside the call
++        # Optional thinking backtrack loop breaker (MAYA_DS4_THINK_LOOP_MAX=N, 0=off):
++        # counts self-doubt/backtrack cues inside thinking and triggers the native sentence-end </think> close.
++        loop_max = int(os.environ.get("MAYA_DS4_THINK_LOOP_MAX", "0") or "0")
++        loop_min = int(os.environ.get("MAYA_DS4_THINK_LOOP_MIN_TOKENS", "80") or "80")
++        loop_re = re.compile(
++            r"(?i)(?:(?:\b(?:wait|actually|hold\s+on|hang\s+on|let\s+me\s+double[- ]?check|let\s+me\s+re-?(?:check|verify)|on\s+second\s+thought)\b)"
++            r"|(?:等等|不对|等一下|再检查一下|重新确认|仔细想想|再核对))"
++        ) if loop_max > 0 else None
++        loop_hits, loop_buf, closed_by_loop = 0, "", False
+         end_also = (sampling or {}).get("_think_end_also")
+         tail_text = ""
+         while True:
+@@ -5253,9 +5264,20 @@ class Service:
+                         if t == think_end or (t == end_also and end_also is not None):
+                             soft_text = None            # (closed: by the model, the engine's budget, or a call)
+                         else:
+-                            tail_text = (tail_text + (soft_text(t) or ""))[-16:]
+-                            if len(produced) >= soft and think_boundary(tail_text) and len(produced) < max_new - 1:
+-                                closed = True
++                            piece = soft_text(t) or ""
++                            tail_text = (tail_text + piece)[-16:]
++                            if loop_re is not None and piece:
++                                loop_buf = (loop_buf + piece)[-96:]
++                                m_loop = loop_re.search(loop_buf)
++                                if m_loop is not None:
++                                    loop_hits += 1
++                                    loop_buf = loop_buf[m_loop.end():]
++                            if len(produced) < max_new - 1 and think_boundary(tail_text):
++                                if len(produced) >= soft:
++                                    closed = True
++                                elif loop_re is not None and loop_hits >= loop_max and len(produced) >= loop_min:
++                                    closed = True
++                                    closed_by_loop = True
+                     if guard is not None:
+                         got += 1
+                         act = guard.push(t, len(produced)) if not closed else None
+@@ -5302,8 +5324,13 @@ class Service:
+                 yield think_end
+                 if guard is not None:
+                     guard.thinking_closed(produced)
+-                print(f"[maya] thinking reached its budget ({soft} tokens): closed at the end of a sentence or line, "
+-                      f"{later} tokens later; answering", flush=True)
++                if closed_by_loop:
++                    print(f"[maya] thinking loop breaker ({loop_hits}/{loop_max} backtrack hits at {len(produced)} tokens): "
++                          "closed at sentence/line end; answering", flush=True)
++                    closed_by_loop = False
++                else:
++                    print(f"[maya] thinking reached its budget ({soft} tokens): closed at the end of a sentence or line, "
++                          f"{later} tokens later; answering", flush=True)
+                 if cancel.is_set() or self.stopping:
+                     break
+                 cur, left = list(ids) + produced, max_new - len(produced)
+@@ -5511,23 +5538,25 @@ class Service:
+                 # the thinking budget goes to the engine with the request: a reasoning block still open after that many
+                 # tokens is closed there (its next token is </think>) and the answer follows in the same decode
+                 in_think = bool(thinking) and self.think_end_id is not None   # (tracked with no budget too, #786)
+-                budgeted = in_think and self.think_budget > 0   # (0 = no budget: the end token is still tracked)
++                req_budget = sampling.get("thinking_budget") if isinstance(sampling, dict) else None
++                active_budget = self.think_budget if req_budget is None else int(req_budget)
++                budgeted = in_think and active_budget > 0   # (0 = no budget: the end token is still tracked)
+                 # Inkling 2 (no think tags): the server closes a thinking segment itself (_sliced: think_close_ids)
+                 # (no budget set - Inkling's default - and a tiny output limit: the limit is the budget, lowered below
+                 #  so that a reserve is kept for the answer; without it a small max_tokens or a JSON reply could be
+                 #  thought away whole and come back empty, #1397)
+-                ink_tiny = not self.think_budget and bool(max_new) and int(max_new) <= THINK_TINY_LIMIT
+-                ink_think = bool(thinking) and bool(self.think_close_ids) and (self.think_budget > 0 or ink_tiny) and \
++                ink_tiny = not active_budget and bool(max_new) and int(max_new) <= THINK_TINY_LIMIT
++                ink_think = bool(thinking) and bool(self.think_close_ids) and (active_budget > 0 or ink_tiny) and \
+                     (getattr(self.engine, "info", None) or {}).get("think") == 1
+                 budgeted = budgeted or ink_think
+-                # The thinking budget is the config's ("thinking_budget"); a request's max_tokens (or the context
++                # The thinking budget is the config's ("thinking_budget") unless overridden per request; a request's max_tokens (or the context
+                 # left) lowers it only when that output limit is tiny, THINK_TINY_LIMIT (1024) tokens or fewer - a
+                 # side request such as a title, which must still get an answer: a reserve is kept for it (a quarter,
+                 # with a preferred floor of MAYA_GLM_THINK_RESERVE, 1024, capped at half the limit). A larger
+                 # limit is the client's cap on the whole output and leaves the budget alone: a chat client's
+                 # max_tokens=4096 used to cut the thinking to ~3K tokens and close it while the model was still
+                 # reasoning. The forced </think> also consumes one token of max_new, so account for it.
+-                think_budget = self.think_budget or (int(max_new) if ink_think else 0)
++                think_budget = active_budget or (int(max_new) if ink_think else 0)
+                 # GLM-5.3, a request that asks for Max itself (asked_max) while the budget is the default: the long
+                 # budget (think_budget_max, 65536; the owner, 2026-11-07) as far as its room allows - max_new (its
+                 # max_tokens, or the context left) keeps THINK_LONG_RESERVE for the answer - and never below the
