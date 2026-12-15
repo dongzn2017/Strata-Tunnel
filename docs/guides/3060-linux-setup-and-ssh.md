@@ -203,3 +203,33 @@ ss -tlnp | grep -E "8080|8081|18746|55009" || echo "no inference ports listening
   ```powershell
   ssh -i "$HOME\.ssh\id_ed25519_ai_worker" <USER>@10.77.0.2 "sudo poweroff"
   ```
+
+---
+
+## 第 6 步：多模式总启动台设计思路（附直接喂给本地 AI 助手的生成指令）
+
+当你同时在这套 `Windows 主机 + Linux 从机` 上维护多种推理模式（例如：双机 DeepSeek-V4.1-Flash-1214、双机 Qwen3.8 + Vision、从机单机 Qwen4）时，**90% 的报错（OOM、`Address already in use`）都来自切换模式时忘了停掉上一个引擎或 `:8081` 网桥**。
+
+因为每个人的盘符、内网 IP、SSH 用户名和模型目录都不同，不建议硬套别人写死路径的脚本，而是按下面 **3 条原则** 写一个自己本机专用的交互式总启动台（Python + `.cmd`）：
+
+1. **任何启动动作前，先执行统一的 `stop_all()`**：
+   - Windows 主机侧：停止 `serve-maya-dual.py` / `serve-qwen-dual.py` / `monitor.py` / `strata.exe` / `strata_bridge.exe` / `maya-ds4.exe` 以及 `:8081` 局域网转发任务；
+   - Linux 从机侧：通过 SSH 一键清理 `tmux` 单机服务与残留的 `strata` / `strata_bridge` / `maya-ds4` / `strata-poly` 进程，等待 2 秒确认从机显存回到 `~1 MiB`。
+2. **按编号拉起目标模式（独立窗口运行，互不干扰）**：
+   - `[1]` 双机 DeepSeek-1214（Project Maya，`:8080` WebUI + 内置 `:8081` 网桥）；
+   - `[2]` 双机 Qwen3.8 + Vision（Strata-Tunnel，`:8080` + `:8081` 转发 + `:8765` 双机网页监控）；
+   - `[3]` 从机单机 Qwen4（SSH 拉起 `tmux` 后台常驻 + 轮询从机 `:8081/capabilities` 直到 `ready=true`）；
+   - `[0]` 一键全部停机；`[5]` 状态巡检；`[9]` 停机并安全关机 Linux 从机（需输入 `yes` 二次确认）。
+3. **巡检面板（`status`）统一只读 4 个信号**：
+   - 主机与从机的 `nvidia-smi`（显存已用/空闲/温度）；
+   - 主机 `:8081/capabilities`（或 `:8080/v1/models`）；
+   - 双机网页监控 `:8765/api/cluster`；
+   - 从机单机服务 `<WORKER_LAN_IP>:8081/capabilities`。
+
+### 直接复制给你的本地 AI 助手的生成指令
+
+> 请根据我当前电脑上的实际目录、内网 IP、SSH 私钥路径和模型配置文件，在我本机（不提交到 Git 仓库）生成一个交互式总启动台 `Start-AI-Hub.cmd` + `ai_hub.py`：
+> 1. 启动任何模式前自动先执行 `stop_all()`，彻底停掉 Windows 主机与 Linux 从机上的旧推理进程、监控和 `:8081` 网桥，防止显存 OOM 或端口冲突；
+> 2. 菜单提供：`[1]` 双机 Project Maya（DeepSeek-V4.1-Flash-1214）、`[2]` 双机 Strata-Tunnel（Qwen3.8 + Vision + `:8081` 转发 + `:8765` 监控）、`[3]` Linux 从机单机 Qwen4（`tmux` 后台）、`[5]` 双机显存与端口实时巡检、`[0]` 一键全部停机、`[9]` 二次确认后关机 Linux 从机；
+> 3. 写完后自动运行一次 `ai_hub.py status` 验收输出，确认不打断我当前正在运行的服务。
+
