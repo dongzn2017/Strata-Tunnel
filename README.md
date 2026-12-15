@@ -2,16 +2,16 @@
 
 <img src="assets/strata-tunnel-logo.png" alt="Strata Tunnel logo" width="184">
 
-Strata Tunnel runs one Strata MoE model across two Windows CUDA 13+ hosts.
+Strata Tunnel runs one Strata / Project Maya MoE model across two CUDA 13+ hosts (**Windows + Linux** and **Linux + Linux** starting in `v0.7.0`; `v0.6.0` is the last `Win + Win` release).
 Each worker executes a contiguous layer range with stage-local target KV and
-expert weights. Qwen uses local shared memory and an external TCP bridge.
-Hy4 uses its own TCP layer protocol and a patched native CUDA worker.
+expert weights. Qwen uses local shared memory (Win32 on Windows / POSIX `shm_open` + `pthread` on Linux) and an external TCP bridge (`strata_bridge`).
+Project Maya (`DeepSeek-V4.1-Flash`) uses its own native part/front TCP split with SSH-orchestrated remote worker deployment.
 The [Qwen resident API](#dual-host-vision-api) supports
 configurable layer splits (`cut`), context/KV settings, per-host expert
-placement, optional vision and DFlash2, a separate monitor, and one-click
+placement, optional vision (CPU-offloaded on Head, 0 VRAM cost) and DFlash2, a separate monitor, and one-click
 preflight + auto-sizing via `tunnel-doctor.py`.
 
-The Windows workers are built from [Strata v0.2.28](https://github.com/Niko1221/Strata/releases/tag/v0.2.28)
+The Strata workers are built from [Strata v0.2.28](https://github.com/Niko1221/Strata/releases/tag/v0.2.28)
 at `e654c315` (`strata 0.1.75.0`). Qwen uses bridge protocol v9 (with per-host dynamic RAM↔VRAM expert
 swaps `adapt=4x32`, PCIe DMA miss sharing, multi-core CPU expert pools, DFlash2 `spec_width=2..8`
 with prefill prompt-tap ingestion, vision-history DFlash2 decode, full `/metrics` observability
@@ -21,18 +21,63 @@ including `hit_rate`, `pcie_share`, `ram_blobs`, `file_blobs`, `peer_wait_ms`, `
 
 | Model family | Released dual-host support |
 | --- | --- |
-| DeepSeek-V4.1-Flash (Project Maya) | **v0.6.0**: Dual-host `Scheme A` (`11:29` default) over direct Ethernet (5GbE/2.5GbE) with **Win + Win** (default) and **Win + Linux** peer support, config-driven presets (`fast` / `balanced` / `full`), `DSpark-XS2` speculative drafting, `MAYA_DS4_DISK_SKIP_W` cold-expert skipping, thinking-loop breaker patch, `maya-doctor.py` / `maya-sync.py` / `maya-tune-cut.py`, and `:8081` LAN compatibility & monitoring bridge (`15–21 tok/s` on RTX 5070 + RTX 3060, 128K ctx). |
-| Qwen3.8-Flash-Next | Q4_K_XL v3.1 resident text/vision API (`--thinking-budget` default 2048) and validated IQ3_XXS v3.1 benchmarks. Other compatible Flash-Next quants have model-dependent placement and validation. |
+| **Qwen3.8-Flash-Next (Strata v0.2.28)** | **v0.7.0 Win + Linux**: Native POSIX `shm_channel.hpp` + `tcp_channel.hpp` + Linux `strata_bridge` & `strata` (`sm_86`) worker. `31/17` split (`1536/2304E`, `DFlash2 w4·0.7`, `route_prior=1.5`, **Vision ON** via `strata-vision.exe` on Head CPU, 0 SSD reads) reaches **`70.9–98.9 tok/s` decode** (`63.9–89.7 tok/s` wall, `0.79–0.81 s` TTFT) on RTX 5070 (Win) + RTX 3060 (Linux) over 5GbE. |
+| **DeepSeek-V4.1-Flash (Project Maya)** | **v0.7.0 Win + Linux** (`v0.6.0` last Win+Win): Dual-host `Scheme A` (`11:29` default) over direct Ethernet (5GbE/2.5GbE) with Linux peer support, `patches/maya-engram-q3k.patch` (`Q3_K` Engram support alongside `Q6_K`/`IQ4_NL`), `--ram-skip-w` + `--disk-skip-w` knobs, `DSpark-XS2` drafting, thinking-loop breaker, `maya-doctor.py` / `maya-sync.py` / `maya-tune-cut.py`, and `:8081` LAN bridge (`19.65 tok/s` warm / `24.3 tok/s` peak on 5070 Win + 3060 Linux, 128K ctx). |
 | Hy4 Flash | **SQ-96 text API** on Windows CUDA, pipelined prefill, prefix reuse, Q8/FP16 KV and optional DFly2. |
 | Edge0 120B / 145B | **v0.5.1 experimental**: Windows CMD dual-host resident OpenAI API (`start-edge0-dual.cmd` + `serve-edge0-dual.py`) with built-in `/status` live monitor UI and `/capabilities`. Engineering pipeline runs stably (`33–43 tok/s` across 24 turns on 5070 + 3060 5GbE), **but real-world PRISM-9 Round 1 quality is not ideal** (no light reflection or refraction). |
 
 [Project Maya 双机详细部署、实测与调优报告](README-MAYA-DUAL.md) · [Hy4 CMD setup](docs/deployment.md#hy4-windows-双机) · [技术报告：Qwen → Hy4、状态交换和网络实测](docs/deployment.md#双机技术报告) · [Edge0-145B 双机实测与 PRISM-9 复盘](https://www.parisberries.com/zh-hans/articles/strata-tunnel-v051-edge0-dual-host-2026-12-08/)
 
-### DeepSeek-V4.1-Flash 双机支持（v0.6.0 · 最后一版 Win+Win · Win+Linux 实验版 · `:8081` 局域网网桥）
+---
 
-> **重要版本路线声明 / Version Roadmap Notice**
-> - **`v0.6.0` 是最后一个支持 `Win + Win` 双机的版本**；从下一个版本起，项目将全面转向 **`Win + Linux`** 与 **`Linux + Linux`**（Linux 原生 `O_DIRECT`、无 WDDM 驱动开销、更易用 RAID-0 与 `gpu-unlock`）。
-> - 本版本中 **`Win + Win` 为完整保留版**，**`Win + Linux` 为实验版（Experimental）**，脚本已按 `peer.platform` 自动分流。
+### v0.7.0：Win + Linux 双机正式支持（Strata Qwen3.8 + Vision & Project Maya DeepSeek-V4.1-Flash）
+
+#### 1. Strata Qwen3.8-Flash-Next（Win 5070 Head + Linux 3060 Tail，含 Vision）
+
+- **跨平台核心改动**：`shm_channel.hpp`（POSIX `shm_open` + 进程共享 `pthread_mutex/cond`）、`tcp_channel.hpp`（POSIX sockets）、`strata_bridge.cpp` / `CMakeLists.txt`（支持 Linux 原生编译与 `strata_bridge check`）、`resident_cluster.py`（支持 `tail_bridge_file` 部署 Linux ELF 版 `strata_bridge`）、`tunnel_config.py`（修复 Windows SSH 调 Linux `sh -lc` 引号拆分问题）。
+- **Linux 从机编译步骤（以 Ubuntu + CUDA 13 + RTX 3060 `sm_86` 为例）**：
+  ```bash
+  # 1) 编译 Linux 版 strata_bridge 并自测
+  cmake -S ~/strata-tunnel-linux -B ~/strata-tunnel-linux/build-bridge -G Ninja -DCMAKE_BUILD_TYPE=Release
+  cmake --build ~/strata-tunnel-linux/build-bridge --target strata_bridge -j 4
+  ~/strata-tunnel-linux/build-bridge/strata_bridge check   # 验收：输出检查全部通过
+
+  # 2) 编译带 STRATA_TUNNEL_WORKER 的 Linux 版 strata (sm_86)
+  cp ~/strata-tunnel-linux/shm_channel.hpp ~/strata-tunnel-linux/strata_tunnel_worker.hpp ~/strata-tunnel-linux/upstream/engine/include/
+  printf 'add_compile_definitions(STRATA_TUNNEL_WORKER)\nadd_link_options(-L/usr/lib/gcc/x86_64-linux-gnu/15 -L/usr/lib/x86_64-linux-gnu)\n' > ~/strata-tunnel-linux/tunnel-defs.cmake
+  cmake -S ~/strata-tunnel-linux/upstream/engine -B ~/strata-tunnel-linux/build-engine -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86-real \
+    -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13 \
+    -DCMAKE_PROJECT_INCLUDE=~/strata-tunnel-linux/tunnel-defs.cmake
+  cmake --build ~/strata-tunnel-linux/build-engine --target strata -j 8
+  ```
+- **Windows 主机配置与启动**：复制 `examples/tunnel-qwen38-win-linux.example.json` 到 `.local/tunnel-qwen38-win-linux.json`，把上面编好的两个 Linux 二进制拉回 `artifacts/shm-engine-linux-sm86/strata` 与 `artifacts/shm-tools-linux/strata_bridge`，然后运行：
+  ```powershell
+  python -u serve-qwen-dual.py --config .local\tunnel-qwen38-win-linux.json --port 8080 --vision
+  ```
+- **实测对比（RTX 5070 Win + RTX 3060 Linux，5GbE，0 SSD 读盘，`DFlash2 w4·0.7`，`route_prior=1.5`）**：
+
+  | 切分与配置 | 5070 显存占用 | 3060 显存占用 | TTFT | 中文 512 tok | Python 异步 512 tok | FastAPI 768 tok | Vision 实测 |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | `33/15` · `1344/2176E`（无 Vision） | `11,128 / 12,227 MiB`（余 `815 MiB`） | `10,715 / 12,288 MiB`（余 `1,216 MiB`） | `0.91–1.19 s` | `71.94 tok/s`（wall `63.22`） | `83.58 tok/s`（wall `72.72`） | `99.93 tok/s`（wall `86.56`） | 未开 |
+  | **`31/17` · `1536/2304E`（Vision ON）** | **`11,571 / 12,227 MiB`**（余 `372 MiB`） | **`11,297 / 12,288 MiB`**（余 `634 MiB`） | **`0.79–0.81 s`** | `70.92 tok/s`（wall **`63.94`**） | **`83.82 tok/s`**（wall **`74.06`**） | `98.93 tok/s`（wall **`89.70`**） | **PASS（`3.15 s`）** |
+
+- **为什么把从机 3060 从 Windows 换成 Linux 后，双机 Qwen3.8 峰值 decode 提速不明显？**
+  - 实测日志显示关键路径瓶颈在 **Windows 5070 Head**（占总计算时间 `~58%`，VRAM 命中 `83%`），而 **3060 Tail** 即使在 Windows 下也能达到 `99.3%` VRAM 命中且 `~60%` 的时间都在等 5070（`SHM_PEER_WAIT`），且 Strata 的 CUDA Graph 已经抹平了 WDDM 发射延迟。
+  - Linux 从机的真正红利在于：**多出 `~1.2 GiB` 显存余量**（支撑 `31/17` 切分，使 TTFT 从 `1.19 s` 降到 `0.80 s`、整轮 wall 速度提升至 `89.7 tok/s`）、**Vision 走 Head CPU 零显存开销**，以及从机可 24/7 无桌面稳定运行并随时切单机跑 Qwen4。
+
+#### 2. 附录指南（从机 Linux 3060 装机、SSH 调试与单机 Qwen4 玩法）
+
+> 注：单机 Qwen4 不属于 Strata Tunnel 双机协议，但复用同一台 Linux 3060 与局域网网桥思路，作为同仓附录收录，方便一站式复现：
+- [附录 1：Linux 推理从机（RTX 3060）装机、双网卡 5GbE、SSH 调试与 `gpu-unlock` 指南](docs/guides/3060-linux-setup-and-ssh.md)
+- [附录 2：RTX 3060 12 GB Linux 单机部署 Qwen4-35B-A3B（256K · DFlash2 · 130+ tok/s）与 SSH 远程运维指南](docs/guides/3060-standalone-qwen4.md)
+
+---
+
+### DeepSeek-V4.1-Flash 双机支持（Project Maya · Win+Linux & `:8081` 局域网网桥）
+
+> **版本说明**
+> - **`v0.6.0` 是最后一个支持 `Win + Win` 双机的版本**；自 **`v0.7.0`** 起全面转向 **`Win + Linux`** 与 **`Linux + Linux`**（新增 `patches/maya-engram-q3k.patch` 支持 `Q3_K` Engram、`--ram-skip-w` 开关与 Linux 副机全流程验证）。
 > - **写给 AI 助手与排错者**：下方每一步均写明了「**在做什么 / 验收信号 / 失败排查**」，部署遇到卡点时可直接把本段和报错日志交给 AI 助手逐步修复。
 
 `v0.6.0` 新增基于 [Project Maya](https://github.com/Niko1221/project-maya) 的 **DeepSeek-V4.1-Flash**（`UD-IQ1_M` / `UD-IQ2_XXS` + `DSpark-XS2`）配置化双机运维工具链，并内置面向局域网客户端的 **`:8081` 兼容监控与转发网桥（`maya_lan_bridge.py`）**。

@@ -156,7 +156,7 @@ class Cluster:
         assets = {
             'stage.py': Path(DUAL['STAGE']),
             engine_name: Path(config['tail_engine_file']),
-            bridge_name: Path(head['bridge']),
+            bridge_name: Path(config.get('tail_bridge_file') or tail.get('bridge') or head['bridge']),
             'profile.bin': profiles['tail'][0],
             'model.json': boot,
         }

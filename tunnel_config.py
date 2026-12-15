@@ -168,7 +168,7 @@ def remote_ps_command(code):
 
 
 def remote_sh_command(code):
-    return ['sh', '-lc', code]
+    return ['sh', '-lc', sh_literal(code)]
 
 
 def remote_exec(connection, code, *, host_platform='windows', timeout=15):

@@ -28,17 +28,25 @@ def main() -> int:
     remote_agent = peer_join(remote_work, "remote_front_agent.py", is_linux)
     default_exe = peer_join(remote_work, "maya-ds4" if is_linux else "maya-ds4.exe", is_linux)
 
+    env_map = {
+        "MAYA_MIXED_FRONT": os.environ.get("MAYA_DUAL_FRONT_LAYERS", str(cfg.get("front_layers", 11))),
+        "DS4_STORE_ROOM_GB": os.environ.get("MAYA_PEER_STORE_ROOM_GB", str(peer.get("store_room_gb", 6))),
+        "MAYA_MIXED_TRACE": os.environ.get("MAYA_MIXED_TRACE", "1"),
+        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+        "CUDA_VISIBLE_DEVICES": "0",
+    }
+    peer_skip = os.environ.get("MAYA_PEER_DISK_SKIP_W", str(peer.get("disk_skip_w", 0)))
+    try:
+        if float(peer_skip) > 0:
+            env_map["MAYA_DS4_DISK_SKIP_W"] = f"{float(peer_skip):g}"
+    except ValueError:
+        pass
+
     payload = {
         "exe": peer_path(str(peer.get("exe", default_exe)), is_linux),
         "work_dir": remote_work,
         "args": sys.argv[1:],
-        "env": {
-            "MAYA_MIXED_FRONT": os.environ.get("MAYA_DUAL_FRONT_LAYERS", str(cfg.get("front_layers", 11))),
-            "DS4_STORE_ROOM_GB": os.environ.get("MAYA_PEER_STORE_ROOM_GB", str(peer.get("store_room_gb", 6))),
-            "MAYA_MIXED_TRACE": os.environ.get("MAYA_MIXED_TRACE", "1"),
-            "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-            "CUDA_VISIBLE_DEVICES": "0",
-        },
+        "env": env_map,
     }
     b64 = base64.b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
 

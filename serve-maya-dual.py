@@ -126,9 +126,10 @@ def ssh_ps(cfg: dict[str, Any], ps_code: str, timeout: int = 30) -> str:
     )
 
 
-def ssh_sh(cfg: dict[str, Any], sh_code: str, timeout: int = 30) -> str:
+def ssh_sh(cfg: dict[str, Any], sh_code: str, timeout: int = 15) -> str:
     return subprocess.check_output(
         ssh_base_cmd(cfg, connect_timeout=8) + [sh_code],
+        stdin=subprocess.DEVNULL,
         text=True, encoding="utf-8", errors="replace", timeout=timeout, stderr=subprocess.DEVNULL,
     )
 
@@ -321,7 +322,17 @@ def resolve_effective(cfg: dict[str, Any], args: argparse.Namespace) -> dict[str
         "max_context": args.max_context if args.max_context is not None else int(defaults.get("max_context", 131072)),
         "max_tokens": args.max_tokens if args.max_tokens is not None else int(defaults.get("max_tokens", 16384)),
         "experts": args.experts if args.experts is not None else int(preset["experts"]),
-        "disk_skip_w": args.disk_skip_w if args.disk_skip_w is not None else float(preset["disk_skip_w"]),
+        "disk_skip_w": (
+            args.disk_skip_w
+            if args.disk_skip_w is not None
+            else (float(preset["disk_skip_w"]) if args.preset else float(defaults.get("disk_skip_w", preset["disk_skip_w"])))
+        ),
+        "ram_skip_w": (
+            args.ram_skip_w
+            if args.ram_skip_w is not None
+            else (0.0 if args.preset == "full" else float(defaults.get("ram_skip_w", 0.0)))
+        ),
+        "dspark_conf": args.dspark_conf if args.dspark_conf is not None else defaults.get("dspark_conf"),
         "reasoning_effort": args.reasoning_effort if args.reasoning_effort is not None else str(preset["reasoning_effort"]),
         "thinking_budget": args.thinking_budget if args.thinking_budget is not None else int(preset["thinking_budget"]),
         "think_loop_max": args.think_loop_max if args.think_loop_max is not None else int(preset["think_loop_max"]),
@@ -342,6 +353,7 @@ def start_cluster(cfg: dict[str, Any], cfg_file: Path, args: argparse.Namespace)
     front_layers = eff["front_layers"]
     lan_ip = str(host["lan_ip"])
     skip_str = f"{eff['disk_skip_w']:g}" if eff["disk_skip_w"] > 0 else "off"
+    ram_skip_str = f"{eff['ram_skip_w']:g}" if eff["ram_skip_w"] > 0 else "off"
 
     cleanup_all(cfg, quiet=True)
     for lp in (PART_LOG, FRONT_LOG, SERVER_LOG, BRIDGE_LOG):
@@ -355,7 +367,7 @@ def start_cluster(cfg: dict[str, Any], cfg_file: Path, args: argparse.Namespace)
     print(f" Project Maya Dual-PC (Scheme A {front_layers}:{40 - front_layers}, {host['link_ip']} <-> {peer['link_ip']})", flush=True)
     print(f" Config     : {cfg_file} | preset={eff['preset']}", flush=True)
     mode_str = "LONG-CTX (8192)" if args.long_ctx else f"CHUNK {eff['prefill_chunk']}"
-    print(f" Mode       : {mode_str}, experts={eff['experts']}/6, disk_skip_w={skip_str}", flush=True)
+    print(f" Mode       : {mode_str}, experts={eff['experts']}/6, disk_skip_w={skip_str}, ram_skip_w={ram_skip_str}", flush=True)
     print(f" Defaults   : ctx={eff['max_context']}, out={eff['max_tokens']}, think={eff['thinking_budget']}/{eff['reasoning_effort']}, keep_thinking={'on' if eff['keep_thinking'] else 'off'}, loop_max={eff['think_loop_max']}", flush=True)
     print(f" Primary    : {host.get('name', 'host')} layers {front_layers}..39 + Head + DSpark (port {eff['part_port']})", flush=True)
     print(f" Peer       : {peer.get('name', 'peer')} layers 0..{front_layers - 1} -> {host['link_ip']}:{eff['part_port']}", flush=True)
@@ -376,6 +388,12 @@ def start_cluster(cfg: dict[str, Any], cfg_file: Path, args: argparse.Namespace)
         env_part["MAYA_DS4_DISK_SKIP_W"] = f"{eff['disk_skip_w']:g}"
     else:
         env_part.pop("MAYA_DS4_DISK_SKIP_W", None)
+    if eff["ram_skip_w"] > 0:
+        env_part["MAYA_DS4_RAM_SKIP_W"] = f"{eff['ram_skip_w']:g}"
+    else:
+        env_part.pop("MAYA_DS4_RAM_SKIP_W", None)
+    if eff.get("dspark_conf") is not None:
+        env_part["DS4_DSPARK_CONF"] = f"{float(eff['dspark_conf']):g}"
 
     part_cmd = [
         str(host["exe"]),
@@ -545,6 +563,8 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--front-layers", type=int, help="Number of front layers on peer (e.g., 11 -> 11:29 split)")
     ap.add_argument("--experts", type=int, choices=[4, 5, 6], help="Active experts per token")
     ap.add_argument("--disk-skip-w", type=float, help="MAYA_DS4_DISK_SKIP_W on primary Part (0 disables)")
+    ap.add_argument("--ram-skip-w", type=float, help="MAYA_DS4_RAM_SKIP_W on primary Part (0 disables)")
+    ap.add_argument("--dspark-conf", type=float, help="DS4_DSPARK_CONF speculative draft confidence threshold (default engine 0.50; 0.25 recommended)")
     ap.add_argument("--host", help="HTTP bind address for WebUI/API")
     ap.add_argument("--port", type=int, help="WebUI/API port")
     ap.add_argument("--max-context", type=int, help="Context window tokens")

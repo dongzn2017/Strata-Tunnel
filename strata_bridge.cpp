@@ -158,7 +158,11 @@ static int tcp_connect(const std::string& id, const char* ip, uint16_t port, boo
 }
 
 static int check() {
+#if defined(_WIN32)
     const auto name = std::string("Local\\StrataTunnel-check-") + std::to_string(GetCurrentProcessId());
+#else
+    const auto name = std::string("/StrataTunnel-check-") + std::to_string(getpid());
+#endif
     Channel owner(name, true), peer(name, false);
     bool duplicate = false, oversized = false, stale = false;
     try { Channel other(name, true); } catch (const std::runtime_error&) { duplicate = true; }
