@@ -67,7 +67,7 @@
     "ple_table": "/home/<USER>/models/shared/Qwen3.8-Flash-Next/engram-Q8_0-v31.gguf"
   },
   "vision": {
-    "exe": "D:/WorkSpace/LocalLlama/runtime/Strata-API/components/engine/0.1.73-windows-x86_64-cuda-cuda13/strata-vision.exe",
+    "exe": "C:/Path/To/strata-vision.exe",
     "mmproj": "D:/Models/Qwen3.8-Flash-Next-UD-Q4_K_XL-v31/vision/mmproj-BF16.gguf",
     "model": "D:/Models/Qwen3.8-Flash-Next-UD-Q4_K_XL-v31/gguf/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
     "gpu": false,

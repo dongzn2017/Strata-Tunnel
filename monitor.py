@@ -239,10 +239,38 @@ class SshNode:
        free = $os.FreePhysicalMemory; stage = $state } | ConvertTo-Json -Depth 6 -Compress
     """
 
-    def __init__(self, name, connection):
+    SAMPLE_LINUX = """python3 -c '
+import json, pathlib, subprocess
+gpu = ""
+try:
+    r = subprocess.run(["nvidia-smi", "-i", "0", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=5)
+    if r.returncode == 0 and r.stdout.strip():
+        gpu = r.stdout.strip().splitlines()[0]
+except Exception:
+    pass
+mem = {}
+for line in pathlib.Path("/proc/meminfo").read_text().splitlines():
+    parts = line.split()
+    if len(parts) >= 2:
+        mem[parts[0].rstrip(":")] = int(parts[1])
+total = mem.get("MemTotal", 0)
+free = mem.get("MemAvailable", mem.get("MemFree", 0))
+stage = None
+p = pathlib.Path.home() / "StrataTunnel" / "monitor" / "tail.json"
+if p.is_file():
+    try:
+        stage = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+print(json.dumps({"gpu": gpu, "total": total, "free": free, "stage": stage}, separators=(",", ":")))
+'"""
+
+    def __init__(self, name, connection, platform=None):
         self.name = name
         self.connection = json.loads(connection.read_text(encoding='utf-8-sig'))
-        self.remote = runpy.run_path(str(Path(__file__).with_name('run-qwen-dual.py')))['remote']
+        self.platform = (platform or self.connection.get('platform') or 'windows').strip().lower()
+        tc = runpy.run_path(str(Path(__file__).with_name('tunnel_config.py')))
+        self.remote_exec = tc['remote_exec']
         self.sample = self.offline()
         threading.Thread(target=self.poll, name='monitor-ssh-sample', daemon=True).start()
 
@@ -252,7 +280,9 @@ class SshNode:
     def poll(self):
         while True:
             try:
-                data = json.loads(self.remote(self.connection, self.SAMPLE))
+                script = self.SAMPLE_LINUX if self.platform == 'linux' else self.SAMPLE
+                raw = self.remote_exec(self.connection, script, host_platform=self.platform, timeout=10)
+                data = json.loads(raw)
                 total, free = int(data['total']), int(data['free'])
                 stage = data.get('stage')
                 stages = []
