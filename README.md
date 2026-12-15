@@ -21,8 +21,8 @@ including `hit_rate`, `pcie_share`, `ram_blobs`, `file_blobs`, `peer_wait_ms`, `
 
 | Model family | Released dual-host support |
 | --- | --- |
-| **Qwen3.8-Flash-Next (Strata v0.2.28)** | **v0.7.0 Win + Linux**: Native POSIX `shm_channel.hpp` + `tcp_channel.hpp` + Linux `strata_bridge` & `strata` (`sm_86`) worker. `31/17` split (`1536/2304E`, `DFlash2 w4·0.7`, `route_prior=1.5`, **Vision ON** via `strata-vision.exe` on Head CPU, 0 SSD reads) reaches **`70.9–98.9 tok/s` decode** (`63.9–89.7 tok/s` wall, `0.79–0.81 s` TTFT) on RTX 5070 (Win) + RTX 3060 (Linux) over 5GbE. |
-| **DeepSeek-V4.1-Flash (Project Maya)** | **v0.7.0 Win + Linux** (`v0.6.0` last Win+Win): Dual-host `Scheme A` (`11:29` default) over direct Ethernet (5GbE/2.5GbE) with Linux peer support, `patches/maya-engram-q3k.patch` (`Q3_K` Engram support alongside `Q6_K`/`IQ4_NL`), `--ram-skip-w` + `--disk-skip-w` knobs, `DSpark-XS2` drafting, thinking-loop breaker, `maya-doctor.py` / `maya-sync.py` / `maya-tune-cut.py`, and `:8081` LAN bridge (`19.65 tok/s` warm / `24.3 tok/s` peak on 5070 Win + 3060 Linux, 128K ctx). |
+| **DeepSeek-V4.1-Flash-1214 (Project Maya)** | **v0.7.0 Win + Linux（首推）**：全面支持 **DeepSeek-V4.1-Flash-1214**（Unsloth `UD-IQ1_M` + `IQ4_NL` Engram / `AtomicChat` `Q3_K` Engram 补丁 `patches/maya-engram-q3k.patch`），支持 **MoE 专家落高速 NVMe + 103 GB Engram 经 `e_drive` 分离挂载**、`Scheme A 11:29`、`DSpark-XS2`、`--experts 5`、`--ram-skip-w` + `--disk-skip-w`、`maya-sync.py` 5GbE 均速 `582 MB/s` 同步与 `:8081` 局域网网桥；实测 RTX 5070 (Win) + RTX 3060 (Linux) 128K ctx：**热态代码 `23.07 tok/s`、热态中文 `20.87 tok/s`、瞬时峰值 `27.91 tok/s`**（VRAM 命中 `89.53%`，专家读盘等待 `1.57 ms`，Engram `0.40 ms/tok`）。 |
+| **Qwen3.8-Flash-Next (Strata v0.2.28)** | **v0.7.0 Win + Linux**：原生 POSIX `shm_channel.hpp` + `tcp_channel.hpp` + Linux `strata_bridge` & `strata` (`sm_86`) + Linux `:8765` 双机网页监控（`monitor.py`）。`31/17` 切分（`1536/2304E`、`DFlash2 w4·0.7`、`route_prior=1.5`、**Vision ON** 走 Head CPU 零显存占用、双机 0 SSD 读盘）实测 **`70.9–98.9 tok/s` decode**（wall `63.9–89.7 tok/s`，TTFT `0.79–0.81 s`）。 |
 | Hy4 Flash | **SQ-96 text API** on Windows CUDA, pipelined prefill, prefix reuse, Q8/FP16 KV and optional DFly2. |
 | Edge0 120B / 145B | **v0.5.1 experimental**: Windows CMD dual-host resident OpenAI API (`start-edge0-dual.cmd` + `serve-edge0-dual.py`) with built-in `/status` live monitor UI and `/capabilities`. Engineering pipeline runs stably (`33–43 tok/s` across 24 turns on 5070 + 3060 5GbE), **but real-world PRISM-9 Round 1 quality is not ideal** (no light reflection or refraction). |
 
@@ -30,9 +30,25 @@ including `hit_rate`, `pcie_share`, `ram_blobs`, `file_blobs`, `peer_wait_ms`, `
 
 ---
 
-### v0.7.0：Win + Linux 双机正式支持（Strata Qwen3.8 + Vision & Project Maya DeepSeek-V4.1-Flash）
+### v0.7.0：首推支持双机 DeepSeek-V4.1-Flash-1214 & Win + Linux 双机 Strata Qwen3.8 + Vision
 
-#### 1. Strata Qwen3.8-Flash-Next（Win 5070 Head + Linux 3060 Tail，含 Vision）
+#### 1. 双机 DeepSeek-V4.1-Flash-1214（Project Maya · Win 5070 + Linux 3060 · 专家落高速盘）
+
+- **原生支持最新 1214 版本**：
+  - **Unsloth `UD-IQ1_M`**（分片 1–4 共 `130.21 GB` 为全部 15,360 个 MoE 专家，分片 5 `103 GB` 内置 `IQ4_NL` Engram，无需另下 Engram）；
+  - **`AtomicChat` `IQ2_XXS-Engram-Q3_K`**（通过本仓 `patches/maya-engram-q3k.patch` 补齐 `Q3_K` Engram 支持）。
+- **高速 NVMe + 大盘分离落盘（推荐）**：
+  - 把专家分片 1–4 放高速盘（如 `D:/Models/ds4-1214-ud-iq1m/`），把 `103 GB` 分片 5 Engram 留在大容量副盘（如 `E:/Models/ds4-1214-ud-iq1m/`）并通过目录联接 `mklink /J D:\Models\ds4-1214-ud-iq1m\e_drive E:\Models\ds4-1214-ud-iq1m` 挂载。
+  - 打包与 5GbE 同步（`maya-sync.py` 自动剥离 `e_drive/` 前缀并校验副机 `pack-info`）：
+    ```powershell
+    python upstream/project-maya/tools/ds4/pack_gguf.py --model D:\Models\ds4-1214-ud-iq1m --drafter D:\Models\dspark\dspark-xs2.json
+    python maya-sync.py
+    Start-Maya-Dual.cmd
+    ```
+- **实测成绩（5070 Win + 3060 Linux，128K ctx，`11:29`，`experts=5`，`disk_skip_w=0.25`，`ram_skip_w=0.15`）**：
+  - 热态代码 **`23.07 tok/s`**（wall `21.54 tok/s`，TTFT `1.18 s`），热态长中文 **`20.87 tok/s`**（TTFT `1.09 s`），瞬时峰值 **`27.91 tok/s`**，VRAM 命中 **`89.53%`**，D 盘专家读盘等待仅 **`1.57 ms`**，E 盘 Engram 仅 **`0.40 ms/tok`**。
+
+#### 2. Strata Qwen3.8-Flash-Next（Win 5070 Head + Linux 3060 Tail，含 Vision）
 
 - **跨平台核心改动**：`shm_channel.hpp`（POSIX `shm_open` + 进程共享 `pthread_mutex/cond`）、`tcp_channel.hpp`（POSIX sockets）、`strata_bridge.cpp` / `CMakeLists.txt`（支持 Linux 原生编译与 `strata_bridge check`）、`resident_cluster.py`（支持 `tail_bridge_file` 部署 Linux ELF 版 `strata_bridge`）、`tunnel_config.py`（修复 Windows SSH 调 Linux `sh -lc` 引号拆分问题）。
 - **Linux 从机编译步骤（以 Ubuntu + CUDA 13 + RTX 3060 `sm_86` 为例）**：
@@ -66,7 +82,7 @@ including `hit_rate`, `pcie_share`, `ram_blobs`, `file_blobs`, `peer_wait_ms`, `
   - 实测日志显示关键路径瓶颈在 **Windows 5070 Head**（占总计算时间 `~58%`，VRAM 命中 `83%`），而 **3060 Tail** 即使在 Windows 下也能达到 `99.3%` VRAM 命中且 `~60%` 的时间都在等 5070（`SHM_PEER_WAIT`），且 Strata 的 CUDA Graph 已经抹平了 WDDM 发射延迟。
   - Linux 从机的真正红利在于：**多出 `~1.2 GiB` 显存余量**（支撑 `31/17` 切分，使 TTFT 从 `1.19 s` 降到 `0.80 s`、整轮 wall 速度提升至 `89.7 tok/s`）、**Vision 走 Head CPU 零显存开销**，以及从机可 24/7 无桌面稳定运行并随时切单机跑 Qwen4。
 
-#### 2. 附录指南（从机 Linux 3060 装机、SSH 调试与单机 Qwen4 玩法）
+#### 3. 附录指南（从机 Linux 3060 装机、SSH 调试与单机 Qwen4 玩法）
 
 > 注：单机 Qwen4 不属于 Strata Tunnel 双机协议，但复用同一台 Linux 3060 与局域网网桥思路，作为同仓附录收录，方便一站式复现：
 - [附录 1：Linux 推理从机（RTX 3060）装机、双网卡 5GbE、SSH 调试与 `gpu-unlock` 指南](docs/guides/3060-linux-setup-and-ssh.md)
