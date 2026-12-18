@@ -137,6 +137,7 @@ def start_cluster(cfg: dict, no_vision: bool, no_monitor: bool) -> int:
         "-m", str(host["model_path"]),
         "--host", str(host.get("host_bind", "0.0.0.0")),
         "--port", str(int(host.get("port", 8080))),
+        "-fit", "off",
         "-ngl", "99",
         "-cmoe",
         "--moe-cache-mib", str(int(host.get("moe_cache_mib", 3264))),
@@ -151,8 +152,8 @@ def start_cluster(cfg: dict, no_vision: bool, no_monitor: bool) -> int:
         "-ub", str(int(host.get("ubatch", 2048))),
         "-b", str(int(host.get("batch", 2048))),
         "--parallel", str(int(host.get("parallel", 1))),
-        "-ctk", str(host.get("kv_k", "q8_0")),
-        "-ctv", str(host.get("kv_v", "q4_0")),
+        "-ctk", str(host.get("kv_k", "f8_e4m3")),
+        "-ctv", str(host.get("kv_v", "f8_e4m3")),
         "--metrics",
         "--jinja",
         "--alias", str(host.get("alias", "NemoChonk-Nano-95B-A7B-UD-Q4_K_XL")),
@@ -165,8 +166,12 @@ def start_cluster(cfg: dict, no_vision: bool, no_monitor: bool) -> int:
             "--mmproj", str(host["mmproj_path"]),
             "--mmproj-device", "RPC0",
         ])
+        if host.get("image_max_tokens"):
+            cmd.extend(["--image-max-tokens", str(int(host["image_max_tokens"]))])
     elif (not no_vision) and host.get("mmproj_path"):
         cmd.extend(["--mmproj", str(host["mmproj_path"]), "--no-mmproj-offload"])
+        if host.get("image_max_tokens"):
+            cmd.extend(["--image-max-tokens", str(int(host["image_max_tokens"]))])
 
     if host.get("chat_template_file"):
         cmd.extend(["--chat-template-file", str(host["chat_template_file"])])

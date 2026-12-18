@@ -14,11 +14,11 @@
 | 1. 传统双机 `--rpc` + `-fit on`（静态切层） | `~61 s` | `11.3G / 10.9G` | `26.47 t/s` | `26.49 t/s` | `175.4 t/s` | 未挂 |
 | 2. 双机 `--rpc` + `-cmoe --moe-cache-fit` | `23.2 s` | `10.6G / 9.2G` | **`4.40 t/s`** *(崩)* | **`5.09 t/s`** *(崩)* | `359.5 t/s` | 未挂 |
 | 3. 5070 单机 + `--moe-cache-mib 4672` + `share 0.90` | `16.8 s` | `11.4G / 空闲` | **`44.09 t/s`** | **`43.59 t/s`** | **`894.4 t/s`** | CPU `--no-mmproj-offload` (`2.01 s`) |
-| **4. 解耦双机方案 B（主卡 `CUDA0` + 从卡 `RPC0` 视觉，128K K8V4）** | **`27–28 s`** | **`11.4G / 4.1G`** | **`37.7–44.5 t/s`** | **`43.9 t/s`** | **`890+ t/s`** | **3060 GPU `RPC0`（0 占主卡显存与内存，图解 `1.35–2.56 s`）** |
+| **4. 解耦双机方案 B（主卡 `CUDA0` + 从卡 `RPC0` 视觉，128K FP8 KV）** | **`27–28 s`** | **`11.4G / 4.1G`** | **`37.7–44.5 t/s`** | **`43.9 t/s`** | **`890+ t/s`** | **3060 GPU `RPC0`（0 占主卡显存与内存，图解 `1.35–2.56 s`）** |
 
 **底层物理原因**：
 1. 传统 `--rpc` 在 72 个子层间做细粒度同步，还要把 3060 较低带宽（360 GB/s）和 5GbE TCP RTT 塞进关键路径；一旦开 `--moe-cache-fit` 跨网线动态换入专家（`580 MB/s` vs PCIe `15–28 GB/s`），Decode 直接掉到 `4–5 t/s`。
-2. `NemoChonk-Nano-95B` 的非专家主干仅占 **`4.38 GB`**，128K 上下文在 **K8V4（`-ctk q8_0 -ctv q4_0`）** 下仅占 **`608 MiB`**（32 层 GDP 线性注意力 + 8 层 DSA 稀疏注意力），5070 单卡完全装得下主干 + 128K KV + `3,264 MiB` 动态热专家 LRU 缓存；配合 `-lm dio` 锁页直传与 `--moe-cache-cpu-share 0.90`（9600X AVX-512 实测 `41.6 GiB/s`），纯文本直冲 `40–44 t/s`、预填充近 `900 t/s`。
+2. `NemoChonk-Nano-95B` 的非专家主干仅占 **`4.38 GB`**，128K 上下文在原生 **FP8 KV（`-ctk f8_e4m3 -ctv f8_e4m3`）** 下仅占 **`~640 MiB`**（32 层 GDP 线性注意力 + 8 层 DSA 稀疏注意力，直接命中 `sm_120a` 已编译好的原生 FlashAttention FP8 向量核，避开非对称 `q8_0-q4_0` 回退反量化 `f16` 的慢路径），5070 单卡完全装得下主干 + 128K KV + `3,264 MiB` 动态热专家 LRU 缓存；配合 `-lm dio` 锁页直传与 `--moe-cache-cpu-share 0.90`（9600X AVX-512 实测 `41.6 GiB/s`），纯文本直冲 `40–44 t/s`、预填充近 `900 t/s`。
 3. 此时把 `3.14 GB` 的 `mmproj-BF16.gguf` 通过 **`--mmproj-device RPC0`** 单独扔给闲着的 3060 显存，**主卡零显存损失、零内存损失、文本推理零 RPC 通信**，同时读图享受 3060 独立 CUDA 加速。
 
 ---
@@ -90,5 +90,6 @@ cmake --build build --target llama-server ggml-rpc-server -j 10
 ## 5. 参数调优与安全备忘
 
 - **不要混用 `-ot` 和 `--moe-cache-mib`**：保持 `-cmoe` 让 MoE 缓存接管全部路由专家。
-- **12 GB 主卡在 128K K8V4 下的缓存安全值**：`--moe-cache-mib 3264 --moe-cache-cpu-share 0.90`（满载留约 `350–390 MiB` 显存防 Windows WDDM 溢出共享内存；若只开 16K 上下文可拉高至 `4544 MiB`）。
+- **KV Cache 请用对称原生向量核（推荐 `-ctk f8_e4m3 -ctv f8_e4m3`）**：`llama.cpp` 默认编译了 `f8_e4m3-f8_e4m3`、`q8_0-q8_0`、`q4_0-q4_0`、`f16-f16`、`bf16-bf16`；若传非对称 `q8_0-q4_0` 会触发 `no FlashAttention vector kernel compiled ... converting K and V to f16 instead (slow)`。
+- **12 GB 主卡在 128K FP8 KV 下的缓存安全值**：`-fit off --moe-cache-mib 3264 --moe-cache-cpu-share 0.90`（满载留约 `340–390 MiB` 显存防 Windows WDDM 溢出共享内存；若只开 16K 上下文可拉高至 `4544 MiB`）；3060 显存宽裕，已放开 `--image-max-tokens 3025`。
 - **安全边界**：`ggml-rpc-server` 仅绑定 5GbE 私有直连 IP（如 `10.77.0.2`），切勿暴露至公网或不可信网络；`:8765` 监控页默认仅放行 `allowed_lan_cidrs` 白名单。
