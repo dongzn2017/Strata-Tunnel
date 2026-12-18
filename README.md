@@ -21,12 +21,30 @@ including `hit_rate`, `pcie_share`, `ram_blobs`, `file_blobs`, `peer_wait_ms`, `
 
 | Model family | Released dual-host support |
 | --- | --- |
-| **DeepSeek-V4.1-Flash-1214 (Project Maya)** | **v0.7.0 Win + Linux（首推）**：全面支持 **DeepSeek-V4.1-Flash-1214**（Unsloth `UD-IQ1_M` + `IQ4_NL` Engram / `AtomicChat` `Q3_K` Engram 补丁 `patches/maya-engram-q3k.patch`），支持 **MoE 专家落高速 NVMe + 103 GB Engram 经 `e_drive` 分离挂载**、`Scheme A 11:29`、`DSpark-XS2`、`--experts 5`、`--ram-skip-w` + `--disk-skip-w`、`maya-sync.py` 5GbE 均速 `582 MB/s` 同步与 `:8081` 局域网网桥；实测 RTX 5070 (Win) + RTX 3060 (Linux) 128K ctx：**热态代码 `23.07 tok/s`、热态中文 `20.87 tok/s`、瞬时峰值 `27.91 tok/s`**（VRAM 命中 `89.53%`，专家读盘等待 `1.57 ms`，Engram `0.40 ms/tok`）。 |
+| **Mistral 5 Nano (`NemoChonk-Nano-95B-A7B-Preview` · llama.cpp 解耦双机)** | **v0.7.5 Win + Linux（最新主推）**：专为 **Unsloth `UD-Q4_K_XL`（`49.71 GB` 无损 MXFP4 专家 + 内置 Mistral v15 模板）** 打造的**解耦双机方案**（`serve-nemochonk-dual.py` + `llamacpp_dual_monitor.py`）：主卡 5070 独占 95B 主模型（`--device CUDA0` + `-cmoe --moe-cache-mib 3264 --moe-cache-cpu-share 0.90 -lm dio`，128K K8V4 仅占 `608 MiB`），从机 3060 Linux 经 5GbE `RPC0` 专职承载 **`3.14 GB` BF16 视觉头（`--mmproj-device RPC0`，主卡 0 显存/0 内存损耗）**。实测纯文本 **`37.7–44.5 tok/s`**、预填充 **`890+ tok/s`**（相对传统 `--rpc` 切层 Decode `+50%`、Prefill **`5×`**），原生 `--jinja` 开箱支持 `tool_calls`、`reasoning_content` 拆分与 3060 读图，配套 `:8765` 双机实时监控页。 |
+| **DeepSeek-V4.1-Flash-1214 (Project Maya)** | **v0.7.0 / v0.7.5 Win + Linux**：全面支持 **DeepSeek-V4.1-Flash-1214**（Unsloth `UD-IQ1_M` + `IQ4_NL` Engram / `AtomicChat` `Q3_K` Engram 补丁 `patches/maya-engram-q3k.patch`），支持 **MoE 专家落高速 NVMe + 103 GB Engram 经 `e_drive` 分离挂载**、`Scheme A 11:29`、`DSpark-XS2`、`--experts 5`、`--ram-skip-w` + `--disk-skip-w`；`v0.7.5` 在 `maya_3060_front_shim.py` 新增 `MAYA_PEER_*` 环境变量透传，实测升级 **Project Maya `v1.2.22`** + 双边 **`MAYA_DS4_LANE_PAR_QUANT=1`** 较 `v1.2.9` 全线再提速 **`+26.6% ~ +40.4%`**（热态代码 **`23.87 tok/s`**，3.5K 长文 Decode **`21.25 tok/s`**）。 |
 | **Qwen3.8-Flash-Next (Strata v0.2.28)** | **v0.7.0 Win + Linux**：原生 POSIX `shm_channel.hpp` + `tcp_channel.hpp` + Linux `strata_bridge` & `strata` (`sm_86`) + Linux `:8765` 双机网页监控（`monitor.py`）。`31/17` 切分（`1536/2304E`、`DFlash2 w4·0.7`、`route_prior=1.5`、**Vision ON** 走 Head CPU 零显存占用、双机 0 SSD 读盘）实测 **`70.9–98.9 tok/s` decode**（wall `63.9–89.7 tok/s`，TTFT `0.79–0.81 s`）。 |
 | Hy4 Flash | **SQ-96 text API** on Windows CUDA, pipelined prefill, prefix reuse, Q8/FP16 KV and optional DFly2. |
 | Edge0 120B / 145B | **v0.5.1 experimental**: Windows CMD dual-host resident OpenAI API (`start-edge0-dual.cmd` + `serve-edge0-dual.py`) with built-in `/status` live monitor UI and `/capabilities`. Engineering pipeline runs stably (`33–43 tok/s` across 24 turns on 5070 + 3060 5GbE), **but real-world PRISM-9 Round 1 quality is not ideal** (no light reflection or refraction). |
 
-[Project Maya 双机详细部署、实测与调优报告](README-MAYA-DUAL.md) · [Hy4 CMD setup](docs/deployment.md#hy4-windows-双机) · [技术报告：Qwen → Hy4、状态交换和网络实测](docs/deployment.md#双机技术报告) · [Edge0-145B 双机实测与 PRISM-9 复盘](https://www.parisberries.com/zh-hans/articles/strata-tunnel-v051-edge0-dual-host-2026-12-08/)
+[Mistral 5 Nano 解耦双机 + 视觉头部署指南 (v0.7.5)](docs/guides/nemochonk-decoupled-dual-pc.md) · [Project Maya 双机详细部署、实测与调优报告](README-MAYA-DUAL.md) · [Hy4 CMD setup](docs/deployment.md#hy4-windows-双机) · [技术报告：Qwen → Hy4、状态交换和网络实测](docs/deployment.md#双机技术报告) · [Edge0-145B 双机实测与 PRISM-9 复盘](https://www.parisberries.com/zh-hans/articles/strata-tunnel-v051-edge0-dual-host-2026-12-08/)
+
+---
+
+### v0.7.5：Mistral 5 Nano (`NemoChonk-Nano-95B` Unsloth `UD-Q4_K_XL`) 解耦双机 + 3060 独立视觉头 + 双机监控
+
+针对 2026-12-17/18 发布的 **Mistral 5 Nano (`NemoChonk-Nano-95B-A7B-Preview`)**，实测发现传统 `llama.cpp --rpc` 跨机切层会被 5GbE 同步与从卡带宽拖慢（Decode `~26.5 t/s`、Prefill `~175 t/s`，若叠加 `--moe-cache-fit` 跨网线动态换入专家更是直接跌至 `4–5 t/s`）。
+
+`v0.7.5` 引入**解耦双机方案（Scheme B）**：
+- **主节点（RTX 5070 12 GB + 64 GB DDR5）**：`--device CUDA0` 独占 95B `UD-Q4_K_XL` 主模型（无损原生 MXFP4 专家，`49.71 GB` 零读盘）+ `-cmoe --moe-cache-mib 3264 --moe-cache-cpu-share 0.90 -lm dio` + `128K` 上下文 **K8V4**（`-ctk q8_0 -ctv q4_0`，KV 仅占 `608 MiB`），纯文本 Decode 直冲 **`37.7–44.5 tok/s`**、Prefill **`890+ tok/s`**（相对传统 `--rpc` 提速 `+50%` Decode / **`5×`** Prefill）。
+- **从节点（RTX 3060 12 GB Linux）**：通过 5GbE 直连 `ggml-rpc-server` 专职承载 **`3.14 GB` BF16 视觉编码器（`--mmproj-device RPC0`）**，主卡 **0 显存损失 / 0 内存损失**，读图享受 3060 GPU 加速。
+- **开箱即用原生工具调用与思考拆分**：选用 [unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF)（`UD-Q4_K_XL` + `mmproj-BF16.gguf`），原生内置完整 Mistral v15 模板，纯 `--jinja` 即支持 `finish_reason: "tool_calls"` 与 `reasoning_content` 拆分。
+- **新增脚本与监控**：
+  - 配置模板：`examples/nemochonk-dual.example.json`
+  - 一键双机启停：`python serve-nemochonk-dual.py --config .local/nemochonk-dual.json`（停止加 `--stop`）
+  - `:8765` 双机实时监控页：`llamacpp_dual_monitor.py`（同时显示主/从机显存、温度、功耗、内存、`tok/s` 实时曲线与兼容 `/metrics` JSON）
+  - 完整部署与编译排错指南：[docs/guides/nemochonk-decoupled-dual-pc.md](docs/guides/nemochonk-decoupled-dual-pc.md)
+- **附带升级**：`maya_3060_front_shim.py` 新增 `MAYA_PEER_*` 环境变量透传，支持 **Project Maya `v1.2.22`** 双边开启 `MAYA_DS4_LANE_PAR_QUANT=1`（实测 DS4-1214 较 `v1.2.9` 全线提速 `+26.6% ~ +40.4%`，避坑：`DS4_STORE_PIN=1` 与双机 `MAYA_DS4_GRAPHS=1` 请勿开启）。
 
 ---
 

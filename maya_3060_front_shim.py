@@ -41,6 +41,10 @@ def main() -> int:
             env_map["MAYA_DS4_DISK_SKIP_W"] = f"{float(peer_skip):g}"
     except ValueError:
         pass
+    for k in ("DS4_STORE_PIN", "DS4_STORE_PIN_GB", "MAYA_DS4_GRAPHS", "MAYA_DS4_LANE_PAR_QUANT", "DS4_STREAM_WIN"):
+        v = os.environ.get(f"MAYA_PEER_{k}")
+        if v:
+            env_map[k] = str(v)
 
     payload = {
         "exe": peer_path(str(peer.get("exe", default_exe)), is_linux),

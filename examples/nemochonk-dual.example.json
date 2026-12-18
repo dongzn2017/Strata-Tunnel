@@ -1,0 +1,43 @@
+{
+  "host": {
+    "name": "primary-5070",
+    "llama_server_exe": "C:/Work/strataTunnel/bin/llama-server.exe",
+    "cuda_dll_dir": "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.0/bin/x64",
+    "model_path": "D:/Models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+    "mmproj_path": "D:/Models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL/mmproj-BF16.gguf",
+    "alias": "NemoChonk-Nano-95B-A7B-UD-Q4_K_XL",
+    "device": "CUDA0",
+    "host_bind": "0.0.0.0",
+    "port": 8080,
+    "context": 131072,
+    "max_output": 16384,
+    "reasoning_budget": 4096,
+    "kv_k": "q8_0",
+    "kv_v": "q4_0",
+    "moe_cache_mib": 3264,
+    "moe_cache_cpu_share": 0.9,
+    "load_mode": "dio",
+    "threads": 6,
+    "threads_batch": 6,
+    "ubatch": 2048,
+    "batch": 2048,
+    "parallel": 1,
+    "monitor_port": 8765,
+    "allowed_lan_cidrs": [
+      "127.0.0.0/8",
+      "192.168.0.0/24"
+    ]
+  },
+  "peer": {
+    "name": "peer-3060-linux",
+    "platform": "linux",
+    "ssh_user": "vic",
+    "link_ip": "10.77.0.2",
+    "ssh_key": "C:/Users/YourUser/.ssh/id_ed25519_ai_worker",
+    "rpc_port": 50052,
+    "rpc_server_exe": "/home/vic/llama-rpc/ggml-rpc-server",
+    "rpc_lib_dir": "/home/vic/llama-rpc",
+    "device": "CUDA0",
+    "enable_cache": true
+  }
+}
