@@ -1,0 +1,92 @@
+# Strata-Tunnel v0.8.0 — 声明式算力场景配置模板（脱敏）
+# 使用前请将 <tail_user> 与路径替换为你的实际环境，并配置 ~/.ssh/config 的 5070 / 3060 别名。
+
+[settings]
+vram_safe_mib = 500
+vram_wait_timeout_s = 30
+port_wait_timeout_s = 90
+local_llm_port = 18080
+preview_port = 8765
+
+[profiles.idle]
+desc = "清空双机 AI / 影音服务，显存归零"
+kill_sessions_5070 = ["ai-head", "llm", "basalt"]
+kill_sessions_3060 = ["ai-worker", "qwen4-omp-256k", "rpc"]
+gpu_guard_3060 = "stop-all"
+steps = []
+tunnels = []
+
+[profiles.basalt_5070_comfy_3060]
+desc = "5070 单机 Basalt Qwen4-35B-A3B (256K/NVFP4/DFlash2) + 3060 ComfyUI 生图"
+kill_sessions_5070 = ["ai-head", "llm", "basalt"]
+kill_sessions_3060 = ["ai-worker", "qwen4-omp-256k", "rpc"]
+gpu_guard_3060 = "prepare-comfyui"
+
+[[profiles.basalt_5070_comfy_3060.steps]]
+host = "3060"
+session = "comfyui"
+cmd = "/home/<tail_user>/comfyui-ltx/run-comfy.sh"
+wait_port = 8188
+
+[[profiles.basalt_5070_comfy_3060.steps]]
+host = "5070"
+session = "basalt"
+cmd = "/mnt/nvme4/engines/basalt-v0.10.0/run-qwen4.sh"
+wait_port = 8080
+
+[[profiles.basalt_5070_comfy_3060.tunnels]]
+host = "5070"
+remote = 8080
+local = 18080
+
+[[profiles.basalt_5070_comfy_3060.tunnels]]
+host = "3060"
+remote = 8188
+local = 18188
+
+[profiles.basalt_5070_solo]
+desc = "5070 单机 Basalt v0.10.0 + Qwen4-35B-A3B NVFP4（仅开 5070）"
+kill_sessions_5070 = ["ai-head", "llm", "basalt"]
+
+[[profiles.basalt_5070_solo.steps]]
+host = "5070"
+session = "basalt"
+cmd = "/mnt/nvme4/engines/basalt-v0.10.0/run-qwen4.sh"
+wait_port = 8080
+
+[[profiles.basalt_5070_solo.tunnels]]
+host = "5070"
+remote = 8080
+local = 18080
+
+[profiles.media_comfyui]
+desc = "3060 切到 ComfyUI（先停 YuE2 与 3060 侧 LLM）"
+kill_sessions_3060 = ["ai-worker", "qwen4-omp-256k", "rpc"]
+gpu_guard_3060 = "prepare-comfyui"
+
+[[profiles.media_comfyui.steps]]
+host = "3060"
+session = "comfyui"
+cmd = "/home/<tail_user>/comfyui-ltx/run-comfy.sh"
+wait_port = 8188
+
+[[profiles.media_comfyui.tunnels]]
+host = "3060"
+remote = 8188
+local = 18188
+
+[profiles.media_yue2]
+desc = "3060 切到 YuE2-Studio（先停 ComfyUI 与 3060 侧 LLM）"
+kill_sessions_3060 = ["ai-worker", "qwen4-omp-256k", "rpc"]
+gpu_guard_3060 = "prepare-yue2"
+
+[[profiles.media_yue2.steps]]
+host = "3060"
+session = "yue2"
+cmd = "/home/<tail_user>/yue2-studio/run-headless.sh"
+wait_port = 8791
+
+[[profiles.media_yue2.tunnels]]
+host = "3060"
+remote = 8791
+local = 8791

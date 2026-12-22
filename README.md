@@ -27,7 +27,20 @@ including `hit_rate`, `pcie_share`, `ram_blobs`, `file_blobs`, `peer_wait_ms`, `
 | Hy4 Flash | **SQ-96 text API** on Windows CUDA, pipelined prefill, prefix reuse, Q8/FP16 KV and optional DFly2. |
 | Edge0 120B / 145B | **v0.5.1 experimental**: Windows CMD dual-host resident OpenAI API (`start-edge0-dual.cmd` + `serve-edge0-dual.py`) with built-in `/status` live monitor UI and `/capabilities`. Engineering pipeline runs stably (`33–43 tok/s` across 24 turns on 5070 + 3060 5GbE), **but real-world PRISM-9 Round 1 quality is not ideal** (no light reflection or refraction). |
 
-[Mistral 5 Nano 解耦双机 + 视觉头部署指南 (v0.7.5)](docs/guides/nemochonk-decoupled-dual-pc.md) · [Project Maya 双机详细部署、实测与调优报告](README-MAYA-DUAL.md) · [Hy4 CMD setup](docs/deployment.md#hy4-windows-双机) · [技术报告：Qwen → Hy4、状态交换和网络实测](docs/deployment.md#双机技术报告) · [Edge0-145B 双机实测与 PRISM-9 复盘](https://www.parisberries.com/zh-hans/articles/strata-tunnel-v051-edge0-dual-host-2026-12-08/)
+[v0.8.0 Win+Linux+Linux 与语音中控台指南](docs/guides/v0.8.0-win-linux-linux-cockpit.md) · [v0.8.0 Release Notes](RELEASE-NOTES-v0.8.0.md) · [Mistral 5 Nano 解耦双机 + 视觉头部署指南 (v0.7.5)](docs/guides/nemochonk-decoupled-dual-pc.md) · [Project Maya 双机详细部署、实测与调优报告](README-MAYA-DUAL.md) · [Hy4 CMD setup](docs/deployment.md#hy4-windows-双机) · [技术报告：Qwen → Hy4、状态交换和网络实测](docs/deployment.md#双机技术报告) · [Edge0-145B 双机实测与 PRISM-9 复盘](https://www.parisberries.com/zh-hans/articles/strata-tunnel-v051-edge0-dual-host-2026-12-08/)
+
+---
+
+### v0.8.0（准终极形态）：`Win + Linux + Linux` 集群 · `Basalt v0.10.0` (`423 tok/s`) · 一站式菜单 · Voice-Cockpit
+
+`v0.8.0` 将三机拓扑正式推进到 **Windows 轻量控制面 + Linux 主力节点（RTX 5070 无头）+ Linux 副节点（RTX 3060 Server）**，并附带完全脱敏的 [`cockpit/`](cockpit/) 控制面套件与可网页化的完整文档：
+
+- **双机彻底无头化（5GbE `10.77.0.1/30 ↔ 10.77.0.2/30`，MTU 1500，`0.35–0.42 ms`）**：`5070` 外接 USB 启动 Ubuntu（`multi-user.target` 空载 **`0 MiB`** / **`~1 W`**，推理满血 **`Gen 4 x16`**），模型/引擎/缓存严守内置 NVMe（`/mnt/nvme4`），`/tmp` 为 `tmpfs`。
+- **`Basalt v0.10.0` + `Qwen4-35B-A3B-NVFP4`（零 `sudo` 部署）**：经 5GbE 从 `3060` 复用 `cuBLAS 13.11.0`，独立 `uv sync --frozen` 通过 `basalt doctor` 全绿；`--max-context 262144 --kv nvfp4 --ple-io ram --drafter dflash2 --reasoning-budget-tokens 4096 --vram-reserve-mib 300`，**`8.0 s`** 加载（`0.0 GiB` SSD 读盘），实测 **`code-512` `370.7 tok/s`**、**`code-1024` `423.2–426.7 tok/s`**、**`12.6K` 长预填充 `15,563.5 tok/s`**。
+- **一站式菜单 `cockpit/Cluster-Menu.cmd`**：统一调度 `5070 Basalt + 3060 ComfyUI`、`5070` 单机、`3060` ComfyUI / YuE2 / PolyStrata 与 `idle` 清场（双机显存归零），预留 `DUAL Maya`、`DUAL Qwen 3.8 Flash`、`5070 Mistral 5 Nano`。
+- **Voice-Cockpit（左 60% / 右 40% + `F9` 本地语音直控）**：左侧 `OpenCode 1.19.6`（`--continue` 自动续聊 + 删除才确认权限）叠加原生双机 `nvtop`；右侧默认嵌入 `Basalt` 监视页（可切目录树）、零拷贝原地预览（`/browse` + `/view-abs` + `.html` 渲染）、SSE 语音状态条（`faster-whisper large-v3-turbo`）与可点击历史对话列表。
+
+完整部署与实测见：[docs/guides/v0.8.0-win-linux-linux-cockpit.md](docs/guides/v0.8.0-win-linux-linux-cockpit.md) · [RELEASE-NOTES-v0.8.0.md](RELEASE-NOTES-v0.8.0.md)
 
 ---
 
