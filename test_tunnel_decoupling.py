@@ -308,6 +308,54 @@ class TunnelDecouplingTests(unittest.TestCase):
             self.assertEqual(wargs[wargs.index('--adapt-swaps') + 1], '96')
             self.assertEqual(wargs[wargs.index('--pcie-frac') + 1], '0.35')
 
+    def test_v1_no_embedded_cockpit_and_ecosystem_manifest(self):
+        self.assertFalse((PROJECT / 'cockpit').exists(), 'Embedded cockpit/ directory must stay decoupled in v1.0+')
+        manifest = json.loads((PROJECT / 'ecosystem.json').read_text(encoding='utf-8'))
+        self.assertIn('cockpit', manifest['companions'])
+        self.assertIn('earthdive', manifest['companions'])
+        proc = subprocess.run(
+            [sys.executable, str(PROJECT / 'fetch-companion.py'), '--list', '--json'],
+            capture_output=True, text=True, check=True,
+        )
+        listed = json.loads(proc.stdout)
+        self.assertEqual(listed['companions']['earthdive']['repo_url'], 'https://github.com/dongzn2017/EarthDive.git')
+
+    def test_preflight_check_simulate_detects_gotchas_and_strategies(self):
+        proc = subprocess.run(
+            [sys.executable, str(PROJECT / 'checks' / 'preflight-check.py'), '--simulate', '--json'],
+            capture_output=True, text=True, check=True,
+        )
+        report = json.loads(proc.stdout)
+        codes = {f['code'] for f in report['findings']}
+        self.assertIn('head.gcc15', codes)
+        self.assertIn('head.oomd', codes)
+        self.assertIn('tail.nvcc', codes)
+        self.assertGreaterEqual(len(report['strategies']), 3)
+        self.assertEqual(report['summary']['FAIL'], 0)
+
+    def test_sanitization_no_private_leaks(self):
+        import re
+        patterns = [
+            re.compile(r'D:\\WorkSpace\\LocalLlama', re.I),
+            re.compile(r'\bvic5070\b', re.I),
+            re.compile(r'\bVicBox\b', re.I),
+            re.compile(r'192\.168\.0\.(157|80|184)\b'),
+            re.compile(r'\b255Running\b', re.I),
+            re.compile(r'/home/vic\b'),
+            re.compile(r'DESKTOP-[A-Z0-9]+'),
+        ]
+        hits = []
+        for path in PROJECT.rglob('*'):
+            if not path.is_file() or '.git' in path.parts or '__pycache__' in path.parts or path.name == 'test_tunnel_decoupling.py':
+                continue
+            if path.suffix.lower() in ('.png', '.jpg', '.jpeg', '.bin', '.gguf'):
+                continue
+            txt = path.read_text(encoding='utf-8', errors='ignore')
+            for pat in patterns:
+                if pat.search(txt):
+                    hits.append(f'{path.relative_to(PROJECT)} matched {pat.pattern}')
+        self.assertEqual(hits, [], msg='Private leaks found:\n' + '\n'.join(hits))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

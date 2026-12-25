@@ -28,7 +28,7 @@ LOCAL_DIR = ROOT / ".local"
 BASALT_ROOT = LOCAL_DIR / "basalt-v0.7.3" / "basalt-v0.7.3-windows-x64"
 BASALT_EXE = BASALT_ROOT / "bin" / "basalt.exe"
 DEFAULT_MODEL = Path(r"D:\Models\Qwen4-35B-A3B-Basalt\Qwen4-35B-A3B-NVFP4.basalt")
-CUDA_PATH = r"D:\WorkSpace\LocalLlama\runtime\cuda-13.0.1"
+CUDA_PATH = os.environ.get("CUDA_PATH", "")
 
 PID_FILE = LOCAL_DIR / "basalt-qwen4-pids.json"
 RUNTIME_CFG = LOCAL_DIR / "basalt-qwen4.runtime.json"
@@ -128,7 +128,7 @@ def start_server(args: argparse.Namespace) -> int:
     if not model_path.is_file():
         raise FileNotFoundError(f"Missing .basalt model file: {model_path}")
 
-    lan_ip = "192.168.0.157"
+    lan_ip = os.environ.get("STRATA_LAN_IP", "127.0.0.1")
     cleanup_all(quiet=True)
     for lp in (SERVER_LOG, BRIDGE_LOG):
         try:

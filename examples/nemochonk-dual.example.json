@@ -36,8 +36,8 @@
     "link_ip": "10.77.0.2",
     "ssh_key": "C:/Users/YourUser/.ssh/id_ed25519_ai_worker",
     "rpc_port": 50052,
-    "rpc_server_exe": "/home/vic/llama-rpc/ggml-rpc-server",
-    "rpc_lib_dir": "/home/vic/llama-rpc",
+    "rpc_server_exe": "/home/user/llama-rpc/ggml-rpc-server",
+    "rpc_lib_dir": "/home/user/llama-rpc",
     "device": "CUDA0",
     "enable_cache": true
   }

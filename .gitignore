@@ -1,5 +1,6 @@
 /artifacts/
 /upstream/
+/.companions/
 /.vscode/
 /.local/
 /models/

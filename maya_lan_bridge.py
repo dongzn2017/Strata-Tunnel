@@ -15,7 +15,7 @@ ALLOWED_NETS = (
     IPv4Network("192.168.0.0/24"),
     IPv4Network("127.0.0.0/8"),
 )
-ALLOWED_LOCAL_IPS = {"127.0.0.1", "192.168.0.157"}
+ALLOWED_LOCAL_IPS = {"127.0.0.1"}
 
 
 def _clean_ip(addr: str) -> str:
@@ -236,7 +236,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8081)
     ap.add_argument("--upstream-port", type=int, default=8080)
-    ap.add_argument("--lan-ip", default="192.168.0.157")
+    ap.add_argument("--lan-ip", default="127.0.0.1")
     ap.add_argument("--thinking-budget", type=int, default=3072)
     ap.add_argument("--reasoning-effort", default="medium")
     ap.add_argument("--front-layers", type=int, default=11)

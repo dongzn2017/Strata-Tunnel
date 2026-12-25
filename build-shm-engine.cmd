@@ -22,7 +22,7 @@ for /f "usebackq tokens=*" %%V in (`"%ProgramFiles(x86)%\Microsoft Visual Studio
 if not defined VSROOT (echo Visual Studio C++ Build Tools not found & exit /b 2)
 call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 >nul
 if errorlevel 1 exit /b 1
-if not defined CUDA_PATH if exist "D:\WorkSpace\LocalLlama\runtime\cuda-13.0.1\bin\nvcc.exe" set "CUDA_PATH=D:\WorkSpace\LocalLlama\runtime\cuda-13.0.1"
+rem Set CUDA_PATH in your shell if nvcc.exe is not already on PATH
 if defined CUDA_PATH set "PATH=%CUDA_PATH%\bin;%PATH%"
 where nvcc.exe >nul 2>nul
 if errorlevel 1 (echo CUDA compiler not found. Set CUDA_PATH to a CUDA 13+ Toolkit with %CUDA_ARCH% support. & exit /b 2)

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "policy": "Strata-Tunnel v1.0+ stores ONLY dual-host inference strategies, transport protocol sources/patches, and runnable diagnostic checks. Control-plane UIs and MCP tools live in independent repositories and are never merged into this repo.",
+  "companions": {
+    "cockpit": {
+      "name": "AI Cockpit (Standalone Control Center & Workspace)",
+      "role": "Visual 1/2/3+ node launcher, OpenCode workspace, unified engine monitor, push-to-talk voice, and Blender/ComfyUI MCP plugins",
+      "repo_url": "https://github.com/dongzn2017/Cockpit.git",
+      "default_dir": ".companions/cockpit",
+      "required": false,
+      "notes": "Independent repository. Override --url if using a fork or local clone."
+    },
+    "earthdive": {
+      "name": "EarthDive (Bounded Browser CDP MCP Bridge)",
+      "role": "Allowlisted, sandboxed browser automation MCP server for delegating deep research to web assistants without polluting local chat sessions",
+      "repo_url": "https://github.com/dongzn2017/EarthDive.git",
+      "default_dir": ".companions/earthdive",
+      "required": false,
+      "notes": "Independent repository (v0.1.2+)."
+    }
+  }
+}

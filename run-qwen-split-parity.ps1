@@ -1,5 +1,5 @@
 param(
-    [string]$PresetPath = 'D:\WorkSpace\LocalLlama\scripts\strata-panel\iq3xxs-resident.json',
+    [string]$PresetPath = '.\.local\iq3xxs-resident.json',
     [switch]$LongPrompt, [switch]$PassThru,
     [switch]$PrimaryBaseline, [switch]$BeyondKvWindow,
     [ValidateSet(8192,32768)][int]$PrimaryContext = 8192,
@@ -12,7 +12,7 @@ if (-not $PrimaryBaseline -and ($PSBoundParameters.ContainsKey('PrimaryContext')
 if ($PrimaryBaseline -and $PrimaryKvWindow -gt $PrimaryContext) { throw 'The requested KV window exceeds context' }
 if ($BeyondKvWindow -and (-not $PrimaryBaseline -or $PrimaryContext -ne 32768)) { throw 'The 24K input test requires a 32K primary baseline' }
 $preset = Get-Content -LiteralPath $PresetPath -Raw | ConvertFrom-Json
-$primaryEngine = 'D:\WorkSpace\LocalLlama\runtime\Strata-API\components\engine\0.1.70-windows-x86_64-cuda-cuda13\strata.exe'
+$primaryEngine = '.\upstream\strata.exe'
 $exe = if ($PrimaryBaseline) { (Get-Item -LiteralPath $primaryEngine).FullName } else { (Get-Item -LiteralPath $preset.exe).FullName }
 $expectedVersion = if ($PrimaryBaseline) { '0.1.70' } else { '0.1.69' }
 $build = Get-Content -LiteralPath (Join-Path (Split-Path $exe) 'BUILD.json') -Raw | ConvertFrom-Json

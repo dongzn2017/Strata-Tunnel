@@ -1,6 +1,25 @@
-# Strata Tunnel
+# Strata Tunnel (`v1.0.0`)
 
 <img src="assets/strata-tunnel-logo.png" alt="Strata Tunnel logo" width="184">
+
+> **`v1.0.0` 架构解耦宣言（Strategy + Protocol + Checks Only）**
+>
+> 自 **`v1.0.0`** 起，`Strata-Tunnel` 彻底告别大杂烩单体仓库，只聚焦三件核心事情：
+> 1. **跨机推理策略库**（[docs/strategies/OVERVIEW.md](docs/strategies/OVERVIEW.md) · [CROSS-COMPILE-AND-GOTCHAS.md](docs/strategies/CROSS-COMPILE-AND-GOTCHAS.md)）：面向消费级双卡/三机（`Win + Linux + Linux` / `Linux + Linux`）的切层、解耦双机、零显存 CPU 视觉与交叉编译策略。
+> 2. **双机传输协议源码与锁定基线补丁**：`shm_channel.hpp` / `tcp_channel.hpp` / `strata_bridge.cpp` / `strata_tunnel_worker.hpp` / `patches/`（**明确边界**：仅保证锁定上游基线的补丁复现，不承诺用脆弱脚本自动跨大版本重编每日更新的上游引擎）。
+> 3. **开箱即用的可运行体检脚本**：
+>    - 通用跨机预检 + 策略匹配：`python checks/preflight-check.py --head <ssh_host1> --tail <ssh_host2>`（支持 `--local-only`、`--simulate`、`--json` 供 AI 助手直读）
+>    - Qwen 双机自动配额与体检：`python tunnel-doctor.py`
+>    - Project Maya 双机链路与 Pack 校验：`python maya-doctor.py`
+>
+> **独立伴生生态仓库（不再合并进本仓）**：旧版内嵌的 `cockpit/` 目录已于 `v1.0.0` 移除。可视化中控台、语音、Blender/ComfyUI MCP 与浏览器协作 MCP 均作为独立仓库维护，详见 [`ecosystem.json`](ecosystem.json)，可按需独立拉取到 gitignored 的 `.companions/`：
+> ```bash
+> python fetch-companion.py --list          # 查看独立生态仓库列表
+> python fetch-companion.py cockpit         # 独立拉取 AI Cockpit 控制面
+> python fetch-companion.py earthdive       # 独立拉取 EarthDive 浏览器协作 MCP
+> ```
+
+---
 
 Strata Tunnel runs one Strata / Project Maya MoE model across two CUDA 13+ hosts (**Windows + Linux** and **Linux + Linux** starting in `v0.7.0`; `v0.6.0` is the last `Win + Win` release).
 Each worker executes a contiguous layer range with stage-local target KV and
@@ -146,7 +165,7 @@ copy examples\maya-dual.example.json .local\maya-dual.json
 rem Win + Linux 副机（实验版，配置中 peer.platform = "linux"）：
 rem copy examples\maya-dual.linux-peer.example.json .local\maya-dual.json
 ```
-- **常见排错**：Linux 副机必须设置 `"platform": "linux"` 且所有 `peer.*` 路径使用 POSIX 斜杠（如 `/home/vic/maya-ds4/maya-ds4`）；Win 副机省略 `platform` 或设为 `"windows"`。
+- **常见排错**：Linux 副机必须设置 `"platform": "linux"` 且所有 `peer.*` 路径使用 POSIX 斜杠（如 `/home/user/maya-ds4/maya-ds4`）；Win 副机省略 `platform` 或设为 `"windows"`。
 
 #### 第 3 步：双机全量体检（`maya-doctor.py`）
 - **在做什么**：在不启动推理的前提下，一次性检查双端活跃网卡速率、直连 SSH RTT、双端 GPU 显存与 PCIe 链路、`lane-times.txt` 状态，以及双端 `--pack-info` 专家布局是否完全一致。

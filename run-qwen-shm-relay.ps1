@@ -68,7 +68,7 @@ function Start-Node([string]$Role, [string]$Exe, [string[]]$Arguments) {
             $info.EnvironmentVariables['STRATA_TUNNEL_CACHE_SCOPE'] = $CacheScope
             $info.EnvironmentVariables['STRATA_TUNNEL_MEMORY_SCOPE'] = $MemoryScope
         }
-        $info.EnvironmentVariables['PATH'] = (Split-Path $reference.engine) + ';D:\WorkSpace\LocalLlama\runtime\cuda-13.0.1\bin;' + $env:PATH
+        $info.EnvironmentVariables['PATH'] = (Split-Path $reference.engine) + ';$($env:CUDA_PATH)\bin;' + $env:PATH
     }
     $process = [Diagnostics.Process]::Start($info)
     $nodes[$Role] = @{ proc = $process; errors = $process.StandardError.ReadToEndAsync(); lines = [Collections.Generic.List[string]]::new(); rest = $null }

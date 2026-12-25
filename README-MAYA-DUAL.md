@@ -9,9 +9,9 @@
 ### 1.1 双机硬件与网络
 | 节点 | 主机名 / LAN IP | 5G 直连 IP | GPU / 显存 | CPU / 内存 | 存储（模型盘） | 可用权重池 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **主节点 `5070`** | `DESKTOP-T0R57I6`<br>`192.168.0.157` | `10.77.0.1/30` | RTX 5070 12 GB (`sm_120`, PCIe `28.9 GB/s`) | Ryzen 5 9600X (6C/12T)<br>64 GB DDR5 | 双 NVMe (`D:` + `E:`) | ~60 GB（`~3.2 GB` VRAM 专家 + `~56 GB` RAM Store） |
-| **副节点 `3060`** | `DESKTOP-N8E4DDA`<br>`192.168.0.80` | `10.77.0.2/30` | RTX 3060 12 GB (`sm_86`, PCIe Gen4 x16) | Core i5-11400F (6C/12T)<br>32 GB DDR4 | 单 NVMe (`D:`, S660) | ~28 GB（`~6.4 GB` VRAM 专家 + `~21 GB` RAM Store） |
-| **客户端 `255`** | `WIN-4TCH7EC6A7H`<br>`192.168.0.184` | — | 局域网调用端（OMP / `monitor5070.mjs`） | — | — | 通过 `192.168.0.157:8080` / `:8081` 访问 |
+| **主节点 `5070`** | `HEAD-PC`<br>`192.168.1.10` | `10.77.0.1/30` | RTX 5070 12 GB (`sm_120`, PCIe `28.9 GB/s`) | Ryzen 5 9600X (6C/12T)<br>64 GB DDR5 | 双 NVMe (`D:` + `E:`) | ~60 GB（`~3.2 GB` VRAM 专家 + `~56 GB` RAM Store） |
+| **副节点 `3060`** | `PEER-PC`<br>`192.168.1.20` | `10.77.0.2/30` | RTX 3060 12 GB (`sm_86`, PCIe Gen4 x16) | Core i5-11400F (6C/12T)<br>32 GB DDR4 | 单 NVMe (`D:`, S660) | ~28 GB（`~6.4 GB` VRAM 专家 + `~21 GB` RAM Store） |
+| **客户端 `255`** | `CLIENT-PC`<br>`192.168.1.30` | — | 局域网调用端（OMP / `monitor5070.mjs`） | — | — | 通过 `192.168.1.10:8080` / `:8081` 访问 |
 
 - **5G 直连实测**：`10.77.0.1 <-> 10.77.0.2` 单流 `4.74 Gbps`，推理期间跨机同步 1 路压缩 FP4 KV 源（`92,192 B/row`）和隐藏状态，整轮 160–763 tokens 生成的网络耗时仅 **`0.02 – 0.17 s`**（几乎零瓶颈）。
 
@@ -32,7 +32,7 @@
 - **`5070` Part Server（`11..39` 层 + LM Head + DSpark，端口 `10.77.0.1:8092`）**：
   - 环境变量：`DS4_STORE_ROOM_GB=4`、`MAYA_DS4_DENSE_REQ=q5_k`（重压缩 190 个 Dense 矩阵省出 `0.84 GB` 显存）、`DS4_BORROW=0`、`MAYA_DS4_DISK_SKIP_W=0.25`（默认，可调）。
   - 参数：`--part-from 11 --part-serve 8092 --reserve-mib 600 --experts 5 --ssd-cache auto --ssd-policy lfu --dspark on --prefill-chunk 4096`。
-  - `5070` 统一对外提供 WebUI / OpenAI / Anthropic API（`0.0.0.0:8080`）与 `255` 兼容监控/转发桥（`192.168.0.157:8081`）。
+  - `5070` 统一对外提供 WebUI / OpenAI / Anthropic API（`0.0.0.0:8080`）与 `255` 兼容监控/转发桥（`192.168.1.10:8081`）。
 
 ### 2.2 为什么选 `A 11:29` + `DISK_SKIP_W=0.25`？
 1. **为什么不倒过来放（`5070` 前 28 + `3060` 后 12）**：后段连带 `LM Head` 和 `DSpark` 会压在慢机器 `3060` 上，且深层专家分布极散；实测 `B1 28:12` 中 `3060` 跑 12 层比 `5070` 跑 28 层还慢。
@@ -148,11 +148,11 @@ python C:\Work\strataTunnel\maya-tune-cut.py --cuts 10,11,12 --preset fast
 python C:\Work\strataTunnel\maya-sync.py --skip-engram
 ```
 
-### 5.4 局域网与 `255`（`192.168.0.184`）接入端点
-- **WebUI**：`http://127.0.0.1:8080/` | `http://192.168.0.157:8080/`
-- **实时监控页**：`http://192.168.0.157:8080/#monitor`
-- **OpenAI / Anthropic API**：`http://192.168.0.157:8080/v1`（模型 ID：`deepseek-v4.1-flash`，`n_ctx = 131072` / 128K，默认 `reasoning_effort = 15`、`thinking_budget = 1024`、`max_tokens = 16384`）
-- **通用 `:8081` 兼容监控与转发桥（支持 Maya / Basalt / Strata）**：`http://192.168.0.157:8081/capabilities` | `http://192.168.0.157:8081/metrics` | `http://192.168.0.157:8081/v1`
+### 5.4 局域网与 `255`（`192.168.1.30`）接入端点
+- **WebUI**：`http://127.0.0.1:8080/` | `http://192.168.1.10:8080/`
+- **实时监控页**：`http://192.168.1.10:8080/#monitor`
+- **OpenAI / Anthropic API**：`http://192.168.1.10:8080/v1`（模型 ID：`deepseek-v4.1-flash`，`n_ctx = 131072` / 128K，默认 `reasoning_effort = 15`、`thinking_budget = 1024`、`max_tokens = 16384`）
+- **通用 `:8081` 兼容监控与转发桥（支持 Maya / Basalt / Strata）**：`http://192.168.1.10:8081/capabilities` | `http://192.168.1.10:8081/metrics` | `http://192.168.1.10:8081/v1`
 
 ### 5.5 核心脚本、补丁与日志路径
 - 配置模块：`C:/Work/strataTunnel/maya_dual_config.py`、`C:/Work/strataTunnel/examples/maya-dual.example.json`、`C:/Work/strataTunnel/.local/maya-dual.json`

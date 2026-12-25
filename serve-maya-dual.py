@@ -217,7 +217,7 @@ def install_shims_and_config(
     host = cfg["host"]
     peer = cfg["peer"]
     is_linux = peer_is_linux(cfg)
-    default_work = "/home/vic/maya-ds4" if is_linux else r"D:\Maya-ds4"
+    default_work = "/home/user/maya-ds4" if is_linux else r"D:\Maya-ds4"
     remote_work = peer_path(str(peer.get("work_dir", default_work)), is_linux)
     remote_py = peer_path(str(peer["python_exe"]), is_linux)
     remote_agent = peer_join(remote_work, "remote_front_agent.py", is_linux)
