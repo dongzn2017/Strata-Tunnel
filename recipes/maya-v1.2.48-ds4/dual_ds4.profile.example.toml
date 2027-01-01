@@ -1,0 +1,28 @@
+# Template for an external session manager (for example Cockpit). This repo does not parse it.
+# Copy into your local config and replace every <...> placeholder.
+
+[profiles.dual_ds4]
+desc = "Dual-GPU DeepSeek-V4.1-Flash-1214 Maya-XS (Maya v1.2.48, native TCP split)"
+mode = "single-model"
+kill_sessions_front = ["ai-head", "ds4", "glm53", "basalt", "mistral5"]
+kill_sessions_back = ["ai-worker", "ds4-back", "glm53-back", "rpc"]
+
+[[profiles.dual_ds4.steps]]
+host = "<BACK_NODE_HOST>"
+session = "ds4-back"
+cmd = "cd <REPO>/recipes/maya-v1.2.48-ds4 && set -a && . ./config.env && set +a && exec ./scripts/run_ds4_back.sh"
+wait_port = 19090
+
+[[profiles.dual_ds4.steps]]
+host = "<FRONT_NODE_HOST>"
+session = "ds4"
+cmd = "cd <REPO>/recipes/maya-v1.2.48-ds4 && set -a && . ./config.env && set +a && exec ./scripts/run_ds4_front_serve.sh"
+wait_port = 8080
+
+[[profiles.dual_ds4.endpoints]]
+role = "primary"
+model_id = "ds4-1214-maya-xs"
+base_url = "http://127.0.0.1:8080"
+context = 131072
+output = 16384
+vision = true

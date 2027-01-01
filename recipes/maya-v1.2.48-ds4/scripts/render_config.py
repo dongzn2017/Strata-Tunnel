@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Fill ds4_front.example.json from the environment and write valid JSON."""
+import json
+import os
+import pathlib
+import re
+import sys
+
+PLACEHOLDER = re.compile(r"\$\{([A-Z0-9_]+)\}")
+
+
+def fill(value, env):
+    if isinstance(value, dict):
+        return {key: fill(item, env) for key, item in value.items()}
+    if isinstance(value, list):
+        return [fill(item, env) for item in value]
+    if isinstance(value, str):
+        def lookup(match):
+            name = match.group(1)
+            if name not in env:
+                raise KeyError(name)
+            return env[name]
+
+        return PLACEHOLDER.sub(lookup, value)
+    return value
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print("usage: render_config.py TEMPLATE OUTPUT", file=sys.stderr)
+        return 2
+    template = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+    try:
+        config = fill(template, os.environ)
+    except KeyError as missing:
+        print(f"ERROR: environment variable {missing.args[0]} is not set", file=sys.stderr)
+        return 1
+    pathlib.Path(sys.argv[2]).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

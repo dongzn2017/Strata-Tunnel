@@ -1,0 +1,26 @@
+{
+  "exe": "${MAYA_DS4_BIN}",
+  "args": [
+    "--pack", "${MODEL_DIR}/maya-ds4",
+    "--remote-part", "${MAYA_BACK_IP}:${MAYA_PART_PORT}",
+    "--max-context", "${MAYA_MAX_CONTEXT}",
+    "--ssd-cache", "${MAYA_SSD_CACHE}",
+    "--mmap-experts", "on",
+    "--threads", "on",
+    "--dspark", "${MAYA_DSPARK}",
+    "--serve"
+  ],
+  "cwd": "${MAYA_ROOT}",
+  "tokenizer": "${MODEL_DIR}/maya-ds4/tokenizer",
+  "model_name": "ds4-1214-maya-xs",
+  "model_label": "DeepSeek-V4.1-Flash-1214 Maya-XS (dual GPU, v1.2.48)",
+  "env": {
+    "LD_LIBRARY_PATH": "${LD_LIBRARY_PATH}",
+    "MAYA_MIXED_SHM": "${MAYA_MIXED_SHM}",
+    "MAYA_MIXED_FRONT": "${MAYA_SPLIT}",
+    "MAYA_POOL_TIMEOUT_MS": "${MAYA_POOL_TIMEOUT_MS}",
+    "MAYA_DS4_RESIDENT_SKIP_W": "${MAYA_DS4_RESIDENT_SKIP_W}",
+    "MAYA_DS4_DISK_SKIP_W": "${MAYA_DS4_DISK_SKIP_W}",
+    "MAYA_DS4_SKIP_KEEP_MIN": "${MAYA_DS4_SKIP_KEEP_MIN}"
+  }
+}

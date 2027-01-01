@@ -1,8 +1,8 @@
 __pycache__/
 *.pyc
 .sidecar/
-.companions/
 *.log
 *.tmp
-probe.json
-plan.json
+config.env
+*.local.toml
+ds4_front.json

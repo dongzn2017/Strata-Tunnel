@@ -1,0 +1,3117 @@
+diff --git a/maya-core/CMakeLists.txt b/maya-core/CMakeLists.txt
+index f53a039..9d33b65 100644
+--- a/maya-core/CMakeLists.txt
++++ b/maya-core/CMakeLists.txt
+@@ -52,6 +52,7 @@ target_sources(q4_core PRIVATE
+   src/exec/parallel_batch.cpp
+   src/exec/probe_plan.cpp
+   src/exec/step_graph.cpp
++  src/exec/tcp_stage_transport.cpp
+   src/loader/gguf_model.cpp
+   src/quant/quant_registry.cpp
+   src/draft/drafter.cpp
+@@ -65,6 +66,9 @@ target_sources(q4_core PRIVATE
+ 
+ target_include_directories(q4_core PRIVATE src/loader include/maya)
+ target_link_libraries(q4_core PUBLIC ${CMAKE_DL_LIBS})
++if(WIN32)
++  target_link_libraries(q4_core PUBLIC ws2_32)
++endif()
+ if(Q4_PACK_BUILD_ID)
+   target_compile_definitions(q4_core PRIVATE Q4_PACK_BUILD="${Q4_PACK_BUILD_ID}")
+ else()
+diff --git a/maya-core/q4_backend.h b/maya-core/q4_backend.h
+index 380760f..6be5961 100644
+--- a/maya-core/q4_backend.h
++++ b/maya-core/q4_backend.h
+@@ -224,6 +224,13 @@ struct append_options {
+     progress_fn          progress;  // empty: never stops
+     // Optional per-request cancel atomic (checked between steps and inside GPU/CPU block loops, H41b).
+     const std::atomic<bool> * cancel = nullptr;
++    // Optional remote sampling (TCP Front -> Back worker; nullptr/false on all default paths).
++    const q4::sampling_params * remote_sample        = nullptr;
++    uint64_t                    remote_seed          = 0;
++    bool                        remote_reset_sampler = false;
++    const int32_t *             remote_history       = nullptr;
++    size_t                      remote_history_n     = 0;
++    int32_t *                   sampled_out          = nullptr;
+ };
+ 
+ struct append_result {
+@@ -253,6 +260,10 @@ class backend {
+     virtual ~backend() = default;
+ 
+     virtual const backend_info & info() const = 0;
++    virtual bool supports_remote_sampling() const { return false; }
++    virtual void run_tcp_stage_worker() {
++        throw error("TCP stage worker mode is not supported by this backend");
++    }
+     virtual std::vector<std::string> device_info() const { return {}; }
+     virtual std::string capture_stat() const { return {}; }
+     virtual backend_memory       memory() const = 0;
+diff --git a/maya-core/q4_check.cpp b/maya-core/q4_check.cpp
+index fb154e5..aeb52b7 100644
+--- a/maya-core/q4_check.cpp
++++ b/maya-core/q4_check.cpp
+@@ -8631,6 +8631,10 @@ const cli_opt_spec * find_cli_opt(const std::string & tok) {
+         {"--gpus", 1, cli_opt_owner::main_only, cli_mode_backend_probe | cli_mode_plan | cli_mode_model_exec},
+         {"--reserve-gb", 1, cli_opt_owner::main_only, cli_mode_probe | cli_mode_plan | cli_mode_model_exec},
+         {"--layer-split", 1, cli_opt_owner::main_only, cli_mode_model_exec},
++    {"--stage-range", 1, cli_opt_owner::main_only, cli_mode_model_exec},
++    {"--tcp-peer", 1, cli_opt_owner::main_only, cli_mode_model_exec},
++    {"--tcp-listen", 1, cli_opt_owner::main_only, cli_mode_model_exec},
++    {"--tcp-timeout-ms", 1, cli_opt_owner::main_only, cli_mode_model_exec},
+         {"--ram-gb", 1, cli_opt_owner::main_only, cli_mode_model_exec},
+         {"--vram-reserve-mib", 1, cli_opt_owner::main_only, cli_mode_model_exec},
+         {"--expert-cache", 1, cli_opt_owner::main_only, cli_mode_model_exec},
+diff --git a/maya-core/q4_dev.h b/maya-core/q4_dev.h
+index a7ad4e3..c432a49 100644
+--- a/maya-core/q4_dev.h
++++ b/maya-core/q4_dev.h
+@@ -33,6 +33,7 @@
+ #include <vector>
+ 
+ #include "src/backend/backend_abi.h"
++#include "src/exec/tcp_stage_transport.h"
+ 
+ struct q4_wdesc;
+ 
+@@ -776,6 +777,7 @@ struct gpu_backend_options {
+     std::optional<kv_config> kv_override;             // resolved pair and tail when explicitly selected
+     bool               cal_remeasure = false;         // measure again what the store has
+     bool per_slot_verify = false; // reserve a rollback window per sequence for interleaved verification
++    maya::tcp::TcpStageConfig tcp_stage; // optional TCP cross-host stage split (MVP Phase 1)
+ };
+ 
+ // The GPU backend over the model (design 3.10): defined by whichever of q4_gpu (CUDA, HIP), q4_sycl or q4_metal is
+diff --git a/maya-core/q4_dev_weights.h b/maya-core/q4_dev_weights.h
+index 8a25e72..4f64746 100644
+--- a/maya-core/q4_dev_weights.h
++++ b/maya-core/q4_dev_weights.h
+@@ -172,6 +172,10 @@ struct q4w_options {
+     bool                  mtp_q4        = false;  // convert external Q8_0 MTP dense/head tensors to T_Q4_0 at load
+     std::string           backend = "GPU";  // named when a type has no decoder (3.4): "tensor <name>: type <type> is
+                                             // not supported by the <backend> backend"
++    int32_t               stage_lo        = -1;   // >= 0: only load layers [stage_lo, stage_hi)
++    int32_t               stage_hi        = -1;
++    bool                  stage_has_embed = true; // false on TCP Back stage
++    bool                  stage_has_head  = true; // false on TCP Front stage
+ };
+ 
+ // The plan: q4w_make_plan fills everything but the device pointers; q4w_upload allocates, copies and fills `dev`.
+diff --git a/maya-core/q4_main.cpp b/maya-core/q4_main.cpp
+index 154da81..f1eb581 100644
+--- a/maya-core/q4_main.cpp
++++ b/maya-core/q4_main.cpp
+@@ -14,6 +14,7 @@
+ #include "src/exec/exact_suite.h"
+ #include "src/exec/inspect.h"
+ #include "src/exec/module_backend.h"
++#include "src/exec/tcp_stage_transport.h"
+ #include "src/exec/runtime_policy.h"
+ #include "src/exec/probe_plan.h"
+ #include "src/exec/v1245_guards.h"
+@@ -363,6 +364,12 @@ struct args {
+     // one picture through the vision tower alone: --encode-image FILE --dump-image OUT [--size WxH] --mmproj FILE
+     std::string encode_image;
+     std::string dump_image;
++    // TCP cross-host pipeline stage split (MVP Phase 1)
++    std::string               stage_range_str;
++    std::string               tcp_peer;
++    std::string               tcp_listen;
++    uint32_t                  tcp_timeout_ms = maya::tcp::kDefaultTimeoutMs;
++    maya::tcp::TcpStageConfig tcp_stage;
+     std::string mmproj;
+     int64_t     enc_width  = 0;
+     int64_t     enc_height = 0;
+@@ -826,6 +833,15 @@ std::string parse_args(int argc, char ** argv, args & a) {
+             a.draft_floor_given = true;
+         } else if (f == "--draft-ids") {
+             a.draft_ids = v;
++        } else if (f == "--stage-range") {
++            a.stage_range_str = v;
++        } else if (f == "--tcp-peer") {
++            a.tcp_peer = v;
++        } else if (f == "--tcp-listen") {
++            a.tcp_listen = v;
++        } else if (f == "--tcp-timeout-ms") {
++            if (!to_int(v, 100, 3600000, n)) return "--tcp-timeout-ms needs 100..3600000";
++            a.tcp_timeout_ms = (uint32_t) n;
+         } else if (f == "--sampler-test") {
+             a.sampler_test = true;
+         } else if (f == "--cpu-threads" || f == "--threads") {
+@@ -1219,7 +1235,8 @@ std::string parse_args(int argc, char ** argv, args & a) {
+         const bool m_smptst = a.sampler_test;
+         const int n_exec_sub = (a.serve ? 1 : 0) + (a.info ? 1 : 0) + (a.ids_mode ? 1 : 0) +
+                                (!a.ppl.empty() ? 1 : 0) + (!a.kld.empty() ? 1 : 0) +
+-                               (a.bench_lane ? 1 : 0) + (!a.encode_image.empty() ? 1 : 0);
++                               (a.bench_lane ? 1 : 0) + (!a.encode_image.empty() ? 1 : 0) +
++                               (!a.tcp_listen.empty() ? 1 : 0);
+         if (n_exec_sub > 1) {
+             return "incompatible execution modes combined (choose only one of --serve, --info, "
+                    "--ids/--tokens, --ppl, --kld, --bench-lane, or --encode-image)";
+@@ -1251,6 +1268,7 @@ std::string parse_args(int argc, char ** argv, args & a) {
+         if (!a.kld.empty())         active_mode_mask |= q4::check::cli_mode_kld;
+         if (a.bench_lane)           active_mode_mask |= q4::check::cli_mode_bench_lane;
+         if (!a.encode_image.empty()) active_mode_mask |= q4::check::cli_mode_encode_image;
++        if (!a.tcp_listen.empty())  active_mode_mask |= q4::check::cli_mode_serve;
+ 
+         if (a.version || a.licence) {
+             if (active_mode_mask != 0u) {
+@@ -1266,6 +1284,43 @@ std::string parse_args(int argc, char ** argv, args & a) {
+             }
+         }
+     }
++    // TCP cross-host stage split MVP validation (Fail-Fast)
++    if (!a.tcp_peer.empty() && !a.tcp_listen.empty()) {
++        return "--tcp-peer and --tcp-listen are mutually exclusive";
++    }
++    if (!a.tcp_peer.empty() || !a.tcp_listen.empty()) {
++        if (a.stage_range_str.empty()) {
++            return "--tcp-peer / --tcp-listen requires --stage-range <lo>:<hi>";
++        }
++        int32_t lo = -1, hi = -1;
++        std::string perr;
++        if (!maya::tcp::parse_stage_range(a.stage_range_str, lo, hi, perr)) return perr;
++        const bool is_front = !a.tcp_peer.empty();
++        if (is_front && lo != 0) {
++            return "TCP Front (--tcp-peer) requires --stage-range starting at 0 (0:<K>)";
++        }
++        if (!is_front && lo <= 0) {
++            return "TCP Back (--tcp-listen) requires --stage-range starting > 0 (<K>:<N>)";
++        }
++        std::string host;
++        uint16_t port = 0;
++        const std::string & ep = is_front ? a.tcp_peer : a.tcp_listen;
++        if (!maya::tcp::parse_host_port(ep, host, port, perr)) return perr;
++        if (a.drafting != "off" && a.drafting != "mtp" && a.drafting != "auto") {
++            return "TCP stage split supports --drafting off|mtp|auto (got --drafting " + a.drafting + ")";
++        }
++        if (a.parallel > 1) {
++            return "TCP stage split MVP requires --parallel 1 (got --parallel " + std::to_string(a.parallel) + ")";
++        }
++        a.tcp_stage.enabled     = true;
++        a.tcp_stage.is_front    = is_front;
++        a.tcp_stage.endpoint    = ep;
++        a.tcp_stage.stage_begin = lo;
++        a.tcp_stage.stage_end   = hi;
++        a.tcp_stage.timeout_ms  = a.tcp_timeout_ms;
++    } else if (!a.stage_range_str.empty()) {
++        return "--stage-range requires --tcp-peer or --tcp-listen";
++    }
+     // P0-05 + P1-01 + P1-07: ONE unified mandatory-pair, external-drafter exclusivity, recalibrate,
+     // require-mtp, and one-shot/parts-check/sampler validator BEFORE help, version, licence, or discovery!
+     {
+@@ -2487,7 +2542,7 @@ int run(int argc, char ** argv) {
+         return n_bad == 0 ? 0 : 1;
+     }
+     const bool measures = !a.ppl.empty() || !a.kld.empty() || a.bench_lane || !a.encode_image.empty();
+-    if (!a.serve && !a.info && !a.ids_mode && !measures) {
++    if (!a.serve && !a.info && !a.ids_mode && !measures && a.tcp_listen.empty()) {
+         return fail("nothing to do: give --serve (the stdio protocol), --info, --ids / --tokens, --ppl, --kld, "
+                     "--bench-lane or --encode-image", 2);
+     }
+@@ -2848,6 +2903,7 @@ int run(int argc, char ** argv) {
+             const auto plan   = resolve_native_gpu_plan(a, mm, n_ctx, mtp, mixed, probed);
+             q4::gpu_backend_options g;
+             g.n_ctx            = n_ctx;
++            g.tcp_stage        = a.tcp_stage;
+             g.n_ubatch         = plan.n_ubatch;
+             g.n_seq_max        = std::max(1, a.parallel);
+             g.kv_type          = a.kv;
+@@ -3052,6 +3108,7 @@ int run(int argc, char ** argv) {
+             }
+             mopt.prefix_sharing      = want_prefix_sharing;
+             mopt.engram_ram          = a.engram_ram;
++            mopt.tcp_stage           = a.tcp_stage;
+             mopt.prefix_block_tokens = a.prefix_block_tokens;
+             mopt.kv_cold_dir         = a.kv_cold_dir;
+             if (mopt.kv_cold_dir.empty()) {
+@@ -3384,6 +3441,14 @@ int run(int argc, char ** argv) {
+                 }
+             }
+ 
++            if (a.tcp_stage.enabled && !a.tcp_stage.is_front) {
++                try {
++                    be->run_tcp_stage_worker();
++                } catch (const std::exception & e) {
++                    return fail(e.what(), 1);
++                }
++                return 0;
++            }
+             if (!a.ppl.empty()) {
+                 q4::ppl_options po;
+                 po.path  = a.ppl;
+@@ -3986,6 +4051,14 @@ int run(int argc, char ** argv) {
+         say("maya-core: --repeatable: on (the CPU backend has one path only, the canonical one: the same bits on "
+             "every run and start)");
+     }
++    if (a.tcp_stage.enabled && !a.tcp_stage.is_front) {
++        try {
++            be->run_tcp_stage_worker();
++        } catch (const std::exception & e) {
++            return fail(e.what(), 1);
++        }
++        return 0;
++    }
+     if (!a.ppl.empty()) {
+         q4::ppl_options po;
+         po.path  = a.ppl;
+diff --git a/maya-core/q4_modes.cpp b/maya-core/q4_modes.cpp
+index 4b2ccbc..01afb5b 100644
+--- a/maya-core/q4_modes.cpp
++++ b/maya-core/q4_modes.cpp
+@@ -183,12 +183,28 @@ ids_run_result run_ids(backend & be, const ids_run_options & o) {
+         const bool           use_spec =
+             (o.trained != nullptr) || (o.draft.on() && !o.sampled && !dump.is_open());
+         const bool           want_argmax = !use_spec && !smp && !dump.is_open() && bi.fast_greedy_argmax;
++        const bool           want_remote_sample =
++            !use_spec && smp != nullptr && !dump.is_open() && be.supports_remote_sampling() &&
++            o.sp.logprobs == 0 && o.sp.logit_bias.empty();
++        int32_t              remote_tok = -1;
+         if (want_argmax) {
+             ao.logits_out = nullptr;
+             ao.argmax_out = &argmax_ids;
++        } else if (want_remote_sample) {
++            ao.logits_out           = nullptr;
++            ao.remote_sample        = &o.sp;
++            ao.remote_seed          = o.seed;
++            ao.remote_reset_sampler = true;
++            ao.remote_history       = o.ids.data();
++            ao.remote_history_n     = o.ids.size();
++            ao.sampled_out          = &remote_tok;
+         }
+         be.append(seq, in, ao);
+-        if (!argmax_ids.empty()) {
++        if (want_remote_sample) {
++            if (remote_tok < 0) {
++                throw error("non-finite logits (NaN or infinity) at position " + std::to_string((int64_t) o.ids.size()));
++            }
++        } else if (!argmax_ids.empty()) {
+             if (argmax_ids[0] < 0) {
+                 throw error("non-finite logits (NaN or infinity) at position " + std::to_string((int64_t) o.ids.size()));
+             }
+@@ -260,14 +276,17 @@ ids_run_result run_ids(backend & be, const ids_run_options & o) {
+         }
+         logprob_out lp;  // (its vectors keep their capacity: one sample a token allocates nothing)
+         for (int64_t k = 0; !use_spec && !used_native_spec && k < o.n_predict; ++k) {
+-            const int32_t tok = !argmax_ids.empty()
+-                                    ? argmax_ids[0]
+-                                    : (smp ? smp->sample(logits.data(), &lp) : greedy_pick(logits.data(), bi.n_vocab));
++            const int32_t tok = want_remote_sample
++                                    ? remote_tok
++                                    : (!argmax_ids.empty()
++                                           ? argmax_ids[0]
++                                           : (smp ? smp->sample(logits.data(), &lp)
++                                                  : greedy_pick(logits.data(), bi.n_vocab)));
+             if (tok < 0) {
+                 throw error("no finite logit to pick from");
+             }
+             r.out.push_back(tok);
+-            if (smp) {
++            if (smp && !want_remote_sample) {
+                 r.logprob.push_back(lp.logprob);
+                 smp->accept(tok);
+             }
+@@ -287,12 +306,24 @@ ids_run_result run_ids(backend & be, const ids_run_options & o) {
+             ad.cvec       = o.cvec;
+             ad.ablate     = o.ablate;
+             argmax_ids.clear();
++            remote_tok = -1;
+             if (want_argmax) {
+                 ad.logits_out = nullptr;
+                 ad.argmax_out = &argmax_ids;
++            } else if (want_remote_sample) {
++                ad.logits_out           = nullptr;
++                ad.remote_sample        = &o.sp;
++                ad.remote_seed          = o.seed;
++                ad.remote_reset_sampler = false;
++                ad.sampled_out          = &remote_tok;
+             }
+             be.append(seq, one, ad);
+-            if (!argmax_ids.empty()) {
++            if (want_remote_sample) {
++                if (remote_tok < 0) {
++                    throw error("non-finite logits (NaN or infinity) at position " +
++                                std::to_string((int64_t) o.ids.size() + k + 1));
++                }
++            } else if (!argmax_ids.empty()) {
+                 if (argmax_ids[0] < 0) {
+                     throw error("non-finite logits (NaN or infinity) at position " +
+                                 std::to_string((int64_t) o.ids.size() + k + 1));
+diff --git a/maya-core/q4_serve.cpp b/maya-core/q4_serve.cpp
+index d99ff48..eb7ba2d 100644
+--- a/maya-core/q4_serve.cpp
++++ b/maya-core/q4_serve.cpp
+@@ -2808,12 +2808,34 @@ struct serve_session::impl {
+                 const std::vector<int64_t> snaps = ao.snap_at;  // the prompt's points, in id indices
+                 const int32_t seq = cv.seq();
+ 
++                // TCP Front remote sampling path (Path A/B: 16B response; Path C falls back to full logits)
++                const bool use_remote_sampling =
++                    be.supports_remote_sampling() && !want_lp && r.starts.empty() &&
++                    r.sp.logit_bias.empty() && r.think_end < 0 && plan.next_pos < 0 &&
++                    opt.snapshot_written <= 0;
++                const uint64_t remote_req_seed = r.has_seed ? r.seed : sampler::entropy_seed();
++                int32_t        remote_first_tok = -1;
++                std::vector<int32_t> remote_argmax;
++
+                 // the prompt: its pieces (a picture's rows among the text's tokens), one PP line per step; the control
+                 // lines are looked at between steps
+                 ao.logits              = logits_mode::last;
+                 ao.logits_out          = &logits;
+                 ao.chunk               = opt.prefill_chunk;
+                 ao.allow_prefix_attach = !(opt.no_reuse || r.cold);
++                if (use_remote_sampling) {
++                    ao.logits_out = nullptr;
++                    if (smp.plain_greedy()) {
++                        ao.argmax_out = &remote_argmax;
++                    } else {
++                        ao.remote_sample        = &r.sp;
++                        ao.remote_seed          = remote_req_seed;
++                        ao.remote_reset_sampler = true;
++                        ao.remote_history       = r.ids.data();
++                        ao.remote_history_n     = r.ids.size();
++                        ao.sampled_out          = &remote_first_tok;
++                    }
++                }
+                 logits.clear();
+                 int64_t done_before = 0;  // the inputs of the pieces before this one (from `reused` on)
+                 bool    quiet       = stopped_by != halt::none || out_broken;
+@@ -2866,6 +2888,60 @@ struct serve_session::impl {
+                 }
+ 
+                 if (stopped_by == halt::none && !out_broken && read == n - reused) {
++                    if (use_remote_sampling) {
++                        int32_t cur_tok = smp.plain_greedy()
++                                              ? (remote_argmax.empty() ? -1 : remote_argmax[0])
++                                              : remote_first_tok;
++                        if (cur_tok < 0 || static_cast<uint32_t>(cur_tok) >= n_vocab) {
++                            throw error("remote TCP worker returned invalid or non-finite token");
++                        }
++                        finish = "length";
++                        for (int64_t step_k = 0; step_k < r.max_new; ++step_k) {
++                            emit(strf("T %d\n", cur_tok));
++                            ++n_gen;
++                            if (end_mask[static_cast<size_t>(cur_tok)]) {
++                                finish = "stop";
++                                break;
++                            }
++                            if (step_k + 1 >= r.max_new) {
++                                finish = "length";
++                                break;
++                            }
++                            stopped_by = halted(idx);
++                            if (stopped_by != halt::none || out_broken) {
++                                finish = "stop";
++                                break;
++                            }
++                            cv.written(cur_tok);
++                            seq_input one;
++                            one.n      = 1;
++                            one.tokens = &cur_tok;
++                            append_options ad;
++                            ad.logits     = logits_mode::last;
++                            ad.logits_out = nullptr;
++                            ad.cvec       = cvec_on;
++                            ad.ablate     = ablate_on;
++                            ad.cancel     = req_cancel.get();
++                            remote_argmax.clear();
++                            int32_t next_tok = -1;
++                            if (smp.plain_greedy()) {
++                                ad.argmax_out = &remote_argmax;
++                            } else {
++                                ad.remote_sample        = &r.sp;
++                                ad.remote_seed          = remote_req_seed;
++                                ad.remote_reset_sampler = false;
++                                ad.sampled_out          = &next_tok;
++                            }
++                            be.append(seq, one, ad);
++                            cur_tok = smp.plain_greedy()
++                                          ? (remote_argmax.empty() ? -1 : remote_argmax[0])
++                                          : next_tok;
++                            if (cur_tok < 0 || static_cast<uint32_t>(cur_tok) >= n_vocab) {
++                                throw error("remote TCP worker returned invalid or non-finite token during decode");
++                            }
++                        }
++                        decode_ms = ms_between(t_dec, clk::now());
++                    } else {
+                     if (logits.size() != n_vocab) {
+                         throw error(strf("the backend gave %zu logits for a vocabulary of %u", logits.size(),
+                                          n_vocab));
+@@ -3016,6 +3092,7 @@ struct serve_session::impl {
+                         }
+                     }
+                     decode_ms = ms_between(t_dec, clk::now());
++                    }
+                 }
+             }
+         } catch (const std::exception & e) {
+diff --git a/maya-core/src/exec/blocks/q4_dev_backend.cpp b/maya-core/src/exec/blocks/q4_dev_backend.cpp
+index 8df2bcd..ddd4775 100644
+--- a/maya-core/src/exec/blocks/q4_dev_backend.cpp
++++ b/maya-core/src/exec/blocks/q4_dev_backend.cpp
+@@ -25,6 +25,8 @@
+ 
+ #include "src/exec/program.h"
+ #include "src/exec/runtime_policy.h"
++#include "src/exec/tcp_stage_transport.h"
++#include "q4_sampler.h"
+ #include "gpu/q4a_attn.h"
+ #include "gpu/q4a_head.h"
+ #include "q4_ablate_capture.h"
+@@ -852,6 +854,15 @@ class dev_backend final : public q4::backend {
+                 (!ops_->table() || ops_->table()->argmax_rows)) ||
+                can_sharded_argmax || can_relocated_argmax)) ||
+              (n_dev_ == 1 && bp4_ctrl_ != nullptr) || split_head_);
++        if (tcp_front_) {
++            info_.fast_greedy_argmax = !opt.repeatable;
++            info_.description += ", TCP Front L" + std::to_string(opt_.tcp_stage.stage_begin) + "-" +
++                                 std::to_string(opt_.tcp_stage.stage_end - 1) + " -> " + opt_.tcp_stage.endpoint;
++            tcp_front_connect_and_hello();
++        } else if (tcp_back_) {
++            info_.description += ", TCP Back L" + std::to_string(opt_.tcp_stage.stage_begin) + "-" +
++                                 std::to_string(opt_.tcp_stage.stage_end - 1) + " @ " + opt_.tcp_stage.endpoint;
++        }
+         if (mtp_ && n_dev_ == 1) {
+             info_.description += ", MTP block";
+         }
+@@ -950,6 +961,12 @@ class dev_backend final : public q4::backend {
+             }
+             use_line("at the end");
+         }
++        tcp_conn_.close();
++        if (tcp_pinned_ != nullptr && ops_ != nullptr) {
++            try { ops_->release(0, tcp_pinned_, q4_mem::host_pinned); } catch (...) {}
++            tcp_pinned_ = nullptr;
++            tcp_pinned_bytes_ = 0;
++        }
+         free_all();
+     }
+ 
+@@ -1183,6 +1200,8 @@ class dev_backend final : public q4::backend {
+     }
+ 
+     const q4::backend_info & info() const override { return info_; }
++    bool supports_remote_sampling() const override { return tcp_front_; }
++    void run_tcp_stage_worker() override { tcp_back_worker_loop(); }
+ 
+     std::vector<std::string> device_info() const override {
+         std::vector<std::string> lines;
+@@ -1314,6 +1333,9 @@ class dev_backend final : public q4::backend {
+         require_usable();
+         check_seq(seq);
+         clear(seq);
++        if (tcp_front_ && tcp_conn_.is_open()) {
++            tcp_send_kv_op(maya::tcp::KvOpType::KV_CLEAR, 0u);
++        }
+     }
+ 
+     void seq_copy(int32_t src, int32_t dst) override {
+@@ -1958,10 +1980,10 @@ class dev_backend final : public q4::backend {
+                 }
+                 const auto t_step       = std::chrono::steady_clock::now();
+                 const bool stage_argmax =
+-                    want_argmax && !split_head_ && !sharded_head_ && !relocated_head_ && n_out > 0 &&
++                    !tcp_front_ && want_argmax && !split_head_ && !sharded_head_ && !relocated_head_ && n_out > 0 &&
+                     bp4_ctrl_ == nullptr;
+                 const bool step_win_commit =
+-                    n_dev_ == 1 && !split_head_ && !sharded_head_ && !relocated_head_ && opt.verify_window &&
++                    !tcp_front_ && n_dev_ == 1 && !split_head_ && !sharded_head_ && !relocated_head_ && opt.verify_window &&
+                     want_argmax && win_commit_dev_ != nullptr && parts_[0].win_storage != nullptr &&
+                     parts_[0].graphs && T >= 2 && T <= 8 && n_out == T && in.n == T && !parts_[0].f.host_sel &&
+                     !lane_step(parts_[0], (int32_t) T) && !(parts_[0].f.ablate && q4::ablate_capture_on()) &&
+@@ -1977,7 +1999,35 @@ class dev_backend final : public q4::backend {
+                     const size_t n_rows = (size_t) q4_dev_forward_sel_rows_ints(m_);
+                     ops_->copy(parts_[0].L, sel_pin_, q4_dev_forward_sel_log(parts_[0].f), n_rows * sizeof(int32_t));
+                 }
+-                if (n_out > 0) {
++                if (tcp_front_) {
++                    const uint32_t pos0_u = static_cast<uint32_t>(len0 + done);
++                    const bool want_remote_smp = (n_out > 0 && opt.remote_sample != nullptr && opt.sampled_out != nullptr);
++                    const bool want_remote_am  = (n_out > 0 && want_argmax && !want_remote_smp);
++                    const bool want_remote_log = (n_out > 0 && !want_remote_smp && !want_remote_am);
++                    const int32_t * hist_ptr = (done == 0 && opt.remote_history != nullptr) ? opt.remote_history : nullptr;
++                    const size_t    hist_n   = (done == 0) ? opt.remote_history_n : 0u;
++                    const bool reset_smp     = (done == 0 && opt.remote_reset_sampler);
++                    int32_t picked = -1;
++                    float * log_dst = nullptr;
++                    if (want_remote_log) {
++                        if (all) {
++                            log_dst = rows.data() + (size_t) (done * V);
++                        } else {
++                            rows.resize((size_t) V);
++                            log_dst = rows.data();
++                        }
++                    }
++                    tcp_front_send_step(pos0_u, static_cast<uint32_t>(T), want_remote_am, want_remote_log,
++                                        want_remote_smp, reset_smp, opt.remote_sample, opt.remote_seed,
++                                        hist_ptr, hist_n, picked, log_dst);
++                    if (want_remote_am) {
++                        int32_t * dst = all ? (argmax_rows.data() + done)
++                                            : (argmax_rows.resize(1, -1), argmax_rows.data());
++                        dst[0] = picked;
++                    } else if (want_remote_smp) {
++                        *opt.sampled_out = picked;
++                    }
++                } else if (n_out > 0) {
+                     if (want_argmax) {
+                         int32_t * dst = all ? (argmax_rows.data() + done)
+                                             : (argmax_rows.resize(1, -1), argmax_rows.data());
+@@ -2293,6 +2343,9 @@ class dev_backend final : public q4::backend {
+         if (mixed_) {
+             mixed_->truncate(it->second.pos);
+         }
++        if (tcp_front_ && tcp_conn_.is_open()) {
++            tcp_send_kv_op(maya::tcp::KvOpType::KV_TRIM, static_cast<uint32_t>(it->second.pos));
++        }
+         reset_clock(seq);
+         pages_->truncate(seq, it->second.pos);
+         upload_pages(false);
+@@ -2686,6 +2739,447 @@ class dev_backend final : public q4::backend {
+     }
+ 
+   private:
++
++    // ---- TCP cross-host pipeline stage split (MVP Phase 1) ----
++    bool                     tcp_front_        = false;
++    bool                     tcp_back_         = false;
++    maya::tcp::TcpConnection tcp_conn_;
++    void *                   tcp_pinned_       = nullptr;
++    size_t                   tcp_pinned_bytes_ = 0;
++    std::vector<uint8_t>     tcp_tx_buf_;
++    std::vector<uint8_t>     tcp_rx_buf_;
++
++    void ensure_tcp_pinned(size_t bytes) {
++        if (bytes == 0 || tcp_pinned_bytes_ >= bytes) return;
++        if (tcp_pinned_ != nullptr) {
++            ops_->release(0, tcp_pinned_, q4_mem::host_pinned);
++            tcp_pinned_       = nullptr;
++            tcp_pinned_bytes_ = 0;
++        }
++        const size_t alloc_b = std::max<size_t>(bytes, 256u * 1024u);
++        tcp_pinned_          = ops_->alloc(0, alloc_b, q4_mem::host_pinned);
++        tcp_pinned_bytes_    = alloc_b;
++    }
++
++    static maya::tcp::SamplerParamsWire to_wire_sampler(const q4::sampling_params & sp, uint64_t seed) {
++        maya::tcp::SamplerParamsWire w{};
++        w.rng_seed          = seed;
++        w.temperature       = sp.temperature;
++        w.top_p             = sp.top_p;
++        w.top_k             = sp.top_k;
++        w.min_p             = sp.min_p;
++        w.repeat_penalty    = sp.repeat_penalty;
++        w.repeat_last_n     = sp.penalty_last_n;
++        w.frequency_penalty = sp.frequency_penalty;
++        w.presence_penalty  = sp.presence_penalty;
++        return w;
++    }
++
++    static q4::sampling_params from_wire_sampler(const maya::tcp::SamplerParamsWire & w) {
++        q4::sampling_params sp;
++        sp.temperature       = w.temperature;
++        sp.top_p             = w.top_p;
++        sp.top_k             = w.top_k;
++        sp.min_p             = w.min_p;
++        sp.repeat_penalty    = w.repeat_penalty;
++        sp.penalty_last_n    = w.repeat_last_n;
++        sp.frequency_penalty = w.frequency_penalty;
++        sp.presence_penalty  = w.presence_penalty;
++        return sp;
++    }
++
++    maya::tcp::HelloPayload build_hello_payload() const {
++        maya::tcp::HelloPayload h{};
++        std::strncpy(h.model_id, "qwen4moe", sizeof(h.model_id) - 1);
++        h.n_layers        = m_.hp().n_layer;
++        h.n_vocab         = m_.hp().n_vocab;
++        h.stage_begin     = static_cast<uint32_t>(opt_.tcp_stage.stage_begin);
++        h.stage_end       = static_cast<uint32_t>(opt_.tcp_stage.stage_end);
++        h.bytes_per_token = static_cast<uint32_t>(m_.hp().hc_dim() * sizeof(float));
++        h.repeatable_mode = opt_.repeatable ? 1u : 0u;
++        return h;
++    }
++
++    void tcp_front_connect_and_hello() {
++        std::string host, err;
++        uint16_t port = 0;
++        if (!maya::tcp::parse_host_port(opt_.tcp_stage.endpoint, host, port, err)) {
++            throw error("TCP Front: " + err);
++        }
++        if (!tcp_conn_.connect(host, port, opt_.tcp_stage.timeout_ms, err)) {
++            throw error("TCP Front: " + err);
++        }
++        const auto hello = build_hello_payload();
++        const uint32_t seq = tcp_conn_.next_seq();
++        if (!tcp_conn_.send_frame(maya::tcp::Opcode::CMD_HELLO, seq, &hello, sizeof(hello), err)) {
++            throw error("TCP Front HELLO send failed: " + err);
++        }
++        maya::tcp::TcpFrameHeader rh{};
++        if (!tcp_conn_.recv_frame(rh, tcp_rx_buf_, err)) {
++            throw error("TCP Front HELLO recv failed: " + err);
++        }
++        if (rh.opcode == static_cast<uint16_t>(maya::tcp::Opcode::CMD_ERROR)) {
++            std::string msg(reinterpret_cast<const char *>(tcp_rx_buf_.data()), tcp_rx_buf_.size());
++            throw error("TCP Back rejected HELLO: " + msg);
++        }
++        if (rh.opcode != static_cast<uint16_t>(maya::tcp::Opcode::CMD_HELLO_ACK) ||
++            tcp_rx_buf_.size() != sizeof(maya::tcp::HelloPayload)) {
++            throw error("TCP Front: malformed HELLO_ACK");
++        }
++        maya::tcp::HelloPayload back{};
++        std::memcpy(&back, tcp_rx_buf_.data(), sizeof(back));
++        if (std::strncmp(hello.model_id, back.model_id, sizeof(hello.model_id)) != 0 ||
++            hello.n_layers != back.n_layers || hello.n_vocab != back.n_vocab ||
++            hello.stage_end != back.stage_begin || back.stage_end != hello.n_layers ||
++            hello.bytes_per_token != back.bytes_per_token || hello.repeatable_mode != back.repeatable_mode) {
++            throw error("TCP Front/Back HELLO mismatch (model/layers/bytes_per_token/repeatable)");
++        }
++        if (maya::tcp::tcp_debug_enabled()) {
++            std::fprintf(stderr, "[maya-tcp] front connected to %s (L%u-%u -> L%u-%u, bpt=%u, repeatable=%u)\n",
++                         opt_.tcp_stage.endpoint.c_str(), hello.stage_begin, hello.stage_end,
++                         back.stage_begin, back.stage_end, hello.bytes_per_token, hello.repeatable_mode);
++        }
++    }
++
++    void tcp_send_kv_op(maya::tcp::KvOpType op, uint32_t new_len) {
++        maya::tcp::KvOpPayload kp{};
++        kp.op      = static_cast<uint32_t>(op);
++        kp.new_len = new_len;
++        std::string err;
++        const uint32_t seq = tcp_conn_.next_seq();
++        if (!tcp_conn_.send_frame(maya::tcp::Opcode::CMD_KV_OP, seq, &kp, sizeof(kp), err)) {
++            throw error("TCP Front KV_OP send failed: " + err);
++        }
++        maya::tcp::TcpFrameHeader rh{};
++        if (!tcp_conn_.recv_frame(rh, tcp_rx_buf_, err)) {
++            throw error("TCP Front KV_OP_ACK recv failed: " + err);
++        }
++        if (rh.opcode != static_cast<uint16_t>(maya::tcp::Opcode::CMD_KV_OP_ACK)) {
++            std::string msg(reinterpret_cast<const char *>(tcp_rx_buf_.data()), tcp_rx_buf_.size());
++            throw error("TCP Back KV_OP failed: " + msg);
++        }
++    }
++
++    void tcp_front_send_step(uint32_t pos0, uint32_t count, bool want_argmax, bool want_logits,
++                             bool do_sample, bool reset_sampler, const q4::sampling_params * sp, uint64_t seed,
++                             const int32_t * hist_ptr, size_t hist_n,
++                             int32_t & token_out, float * logits_dst) {
++        const size_t bpt       = static_cast<size_t>(m_.hp().hc_dim()) * sizeof(float);
++        const size_t hop_bytes = static_cast<size_t>(count) * bpt;
++        ensure_tcp_pinned(hop_bytes);
++        {
++            const bool small_out = static_cast<int64_t>(count) <= q4_sel_log_rows;
++            small_scope sc_out(parts_[0], small_out);
++            ops_->copy(parts_[0].L, tcp_pinned_, q4_dev_forward_res(parts_[0].f), hop_bytes);
++            ops_->sync(parts_[0].L);
++        }
++
++        const auto t0 = std::chrono::steady_clock::now();
++        maya::tcp::StepMeta meta{};
++        meta.pos0      = pos0;
++        meta.count     = count;
++        meta.flags     = (want_argmax ? maya::tcp::FLAG_WANT_ARGMAX : 0u) |
++                         (want_logits ? maya::tcp::FLAG_WANT_LOGITS : 0u) |
++                         (do_sample ? maya::tcp::FLAG_DO_SAMPLE : 0u) |
++                         (reset_sampler ? maya::tcp::FLAG_RESET_SAMPLER : 0u);
++        const bool send_hist = (hist_ptr != nullptr && hist_n > 0);
++        meta.tlv_count = send_hist ? 2u : 1u;
++        if ((do_sample || reset_sampler) && sp != nullptr) {
++            meta.sampler = to_wire_sampler(*sp, seed);
++        }
++
++        tcp_tx_buf_.resize(sizeof(meta));
++        std::memcpy(tcp_tx_buf_.data(), &meta, sizeof(meta));
++        maya::tcp::append_tlv(tcp_tx_buf_, maya::tcp::TlvType::TLV_HIDDEN_FP32,
++                              tcp_pinned_, static_cast<uint32_t>(hop_bytes));
++        if (send_hist) {
++            maya::tcp::append_tlv(tcp_tx_buf_, maya::tcp::TlvType::TLV_TOKEN_HISTORY,
++                                  hist_ptr, static_cast<uint32_t>(hist_n * sizeof(int32_t)));
++        }
++
++        std::string err;
++        const uint32_t seq = tcp_conn_.next_seq();
++        if (!tcp_conn_.send_frame(maya::tcp::Opcode::CMD_STEP, seq, tcp_tx_buf_.data(),
++                                  static_cast<uint32_t>(tcp_tx_buf_.size()), err)) {
++            throw error("TCP Front CMD_STEP send failed: " + err);
++        }
++        maya::tcp::TcpFrameHeader rh{};
++        if (!tcp_conn_.recv_frame(rh, tcp_rx_buf_, err)) {
++            throw error("TCP Front CMD_STEP_RESP recv failed: " + err);
++        }
++        if (rh.opcode == static_cast<uint16_t>(maya::tcp::Opcode::CMD_ERROR)) {
++            std::string msg(reinterpret_cast<const char *>(tcp_rx_buf_.data()), tcp_rx_buf_.size());
++            throw error("TCP Back step error: " + msg);
++        }
++        if (rh.opcode != static_cast<uint16_t>(maya::tcp::Opcode::CMD_STEP_RESP) ||
++            tcp_rx_buf_.size() < sizeof(maya::tcp::StepRespHeader)) {
++            throw error("TCP Front: malformed CMD_STEP_RESP");
++        }
++        maya::tcp::StepRespHeader resp{};
++        std::memcpy(&resp, tcp_rx_buf_.data(), sizeof(resp));
++        if (resp.status != 0) {
++            throw error("TCP Back returned non-zero step status " + std::to_string(resp.status));
++        }
++        if (maya::tcp::tcp_debug_enabled()) {
++            const double rtt_ms = std::chrono::duration<double, std::milli>(
++                                      std::chrono::steady_clock::now() - t0).count();
++            std::fprintf(stderr, "[maya-tcp] step pos=%u T=%u flags=0x%x resp_payload=%uB tok=%u rtt=%.3fms\n",
++                         pos0, count, meta.flags, rh.payload_len, resp.token_id, rtt_ms);
++        }
++        token_out = static_cast<int32_t>(resp.token_id);
++        if (want_logits && logits_dst != nullptr) {
++            std::vector<maya::tcp::TlvView> tlvs;
++            if (!maya::tcp::parse_tlvs(tcp_rx_buf_.data() + sizeof(resp),
++                                       tcp_rx_buf_.size() - sizeof(resp), resp.tlv_count, tlvs, err)) {
++                throw error("TCP Front TLV parse failed: " + err);
++            }
++            const auto * ltlv = maya::tcp::find_tlv(tlvs, maya::tcp::TlvType::TLV_LOGITS_FP32);
++            const size_t need = static_cast<size_t>(m_.hp().n_vocab) * sizeof(float);
++            if (!ltlv || ltlv->byte_len != need) {
++                throw error("TCP Front: missing or wrong-size TLV_LOGITS_FP32");
++            }
++            std::memcpy(logits_dst, ltlv->data, need);
++        }
++    }
++
++    void tcp_back_worker_loop() {
++        if (!tcp_back_) {
++            throw error("run_tcp_stage_worker called on non-Back backend");
++        }
++        std::string host, err;
++        uint16_t port = 0;
++        if (!maya::tcp::parse_host_port(opt_.tcp_stage.endpoint, host, port, err)) {
++            throw error("TCP Back: " + err);
++        }
++        maya::tcp::TcpListener listener;
++        if (!listener.bind_and_listen(host, port, err)) {
++            throw error("TCP Back: " + err);
++        }
++        const auto local_hello = build_hello_payload();
++        std::fprintf(stderr, "[maya-tcp] back worker ready on %s (model=%s L%u-%u/%u bpt=%u repeatable=%u)\n",
++                     opt_.tcp_stage.endpoint.c_str(), local_hello.model_id,
++                     local_hello.stage_begin, local_hello.stage_end, local_hello.n_layers,
++                     local_hello.bytes_per_token, local_hello.repeatable_mode);
++        std::fflush(stderr);
++
++        const int32_t seq = seq_new();
++        q4::sampler smp(static_cast<int32_t>(m_.hp().n_vocab));
++        q4::sampling_params last_sp{};
++        uint64_t last_seed = 0;
++        std::vector<int32_t> back_hist;
++        std::vector<float>   back_logits(static_cast<size_t>(m_.hp().n_vocab));
++        std::vector<int32_t> dummy_tokens;
++        std::vector<uint8_t> rx, tx;
++
++        auto reset_session = [&]() {
++            clear(seq);
++            back_hist.clear();
++            smp.reset(q4::sampling_params{}, 0u);
++        };
++
++        for (;;) {
++            maya::tcp::TcpConnection conn;
++            if (!listener.accept_one(conn, opt_.tcp_stage.timeout_ms, err)) {
++                std::fprintf(stderr, "[maya-tcp] accept error: %s\n", err.c_str());
++                continue;
++            }
++            reset_session();
++            bool handshaked = false;
++            for (;;) {
++                maya::tcp::TcpFrameHeader hdr{};
++                if (!conn.recv_frame(hdr, rx, err)) {
++                    std::fprintf(stderr, "[maya-tcp] client disconnected (%s); resetting KV & waiting for next Front\n",
++                                 err.c_str());
++                    std::fflush(stderr);
++                    break;
++                }
++                const auto op = static_cast<maya::tcp::Opcode>(hdr.opcode);
++                if (op == maya::tcp::Opcode::CMD_HELLO) {
++                    if (rx.size() != sizeof(maya::tcp::HelloPayload)) {
++                        conn.send_error_best_effort(hdr.seq_no, "invalid HELLO payload size");
++                        break;
++                    }
++                    maya::tcp::HelloPayload front{};
++                    std::memcpy(&front, rx.data(), sizeof(front));
++                    if (std::strncmp(front.model_id, local_hello.model_id, sizeof(front.model_id)) != 0 ||
++                        front.n_layers != local_hello.n_layers || front.n_vocab != local_hello.n_vocab ||
++                        front.stage_end != local_hello.stage_begin || local_hello.stage_end != front.n_layers ||
++                        front.bytes_per_token != local_hello.bytes_per_token ||
++                        front.repeatable_mode != local_hello.repeatable_mode) {
++                        conn.send_error_best_effort(hdr.seq_no, "HELLO parameter mismatch");
++                        break;
++                    }
++                    if (!conn.send_frame(maya::tcp::Opcode::CMD_HELLO_ACK, hdr.seq_no,
++                                         &local_hello, sizeof(local_hello), err)) {
++                        break;
++                    }
++                    handshaked = true;
++                    continue;
++                }
++                if (!handshaked) {
++                    conn.send_error_best_effort(hdr.seq_no, "expected CMD_HELLO first");
++                    break;
++                }
++                if (op == maya::tcp::Opcode::CMD_RESET) {
++                    reset_session();
++                    if (!conn.send_frame(maya::tcp::Opcode::CMD_RESET_ACK, hdr.seq_no, nullptr, 0, err)) break;
++                    continue;
++                }
++                if (op == maya::tcp::Opcode::CMD_KV_OP) {
++                    if (rx.size() != sizeof(maya::tcp::KvOpPayload)) {
++                        conn.send_error_best_effort(hdr.seq_no, "invalid KV_OP payload");
++                        break;
++                    }
++                    maya::tcp::KvOpPayload kp{};
++                    std::memcpy(&kp, rx.data(), sizeof(kp));
++                    if (static_cast<maya::tcp::KvOpType>(kp.op) == maya::tcp::KvOpType::KV_CLEAR) {
++                        clear(seq);
++                        back_hist.clear();
++                        smp.reset(last_sp, last_seed);
++                    } else if (static_cast<maya::tcp::KvOpType>(kp.op) == maya::tcp::KvOpType::KV_TRIM) {
++                        seq_t & S = seqs_[(size_t) seq];
++                        const int64_t target = std::min<int64_t>(S.cells.size(), kp.new_len);
++                        S.cells.truncate(target); if (pages_) pages_->truncate(seq, target);
++                        if (back_hist.size() > static_cast<size_t>(target)) {
++                            back_hist.resize(static_cast<size_t>(target));
++                        }
++                        smp.reset(last_sp, last_seed);
++                        if (!back_hist.empty()) smp.accept(back_hist.data(), back_hist.size());
++                    }
++                    if (!conn.send_frame(maya::tcp::Opcode::CMD_KV_OP_ACK, hdr.seq_no, nullptr, 0, err)) break;
++                    continue;
++                }
++                if (op == maya::tcp::Opcode::CMD_STEP) {
++                    try {
++                        if (rx.size() < sizeof(maya::tcp::StepMeta)) {
++                            throw error("truncated CMD_STEP header");
++                        }
++                        maya::tcp::StepMeta meta{};
++                        std::memcpy(&meta, rx.data(), sizeof(meta));
++                        std::vector<maya::tcp::TlvView> tlvs;
++                        if (!maya::tcp::parse_tlvs(rx.data() + sizeof(meta), rx.size() - sizeof(meta),
++                                                   meta.tlv_count, tlvs, err)) {
++                            throw error("CMD_STEP TLV error: " + err);
++                        }
++                        const auto * htlv = maya::tcp::find_tlv(tlvs, maya::tcp::TlvType::TLV_HIDDEN_FP32);
++                        const size_t need_bytes = static_cast<size_t>(meta.count) * local_hello.bytes_per_token;
++                        if (!htlv || htlv->byte_len != need_bytes) {
++                            throw error("TLV_HIDDEN_FP32 size mismatch");
++                        }
++                        const bool want_am  = (meta.flags & maya::tcp::FLAG_WANT_ARGMAX) != 0;
++                        const bool want_log = (meta.flags & maya::tcp::FLAG_WANT_LOGITS) != 0;
++                        const bool do_smp   = (meta.flags & maya::tcp::FLAG_DO_SAMPLE) != 0;
++                        const bool rst_smp  = (meta.flags & maya::tcp::FLAG_RESET_SAMPLER) != 0;
++                        if (rst_smp) {
++                            last_sp   = from_wire_sampler(meta.sampler);
++                            last_seed = meta.sampler.rng_seed;
++                            smp.reset(last_sp, last_seed);
++                            back_hist.clear();
++                        }
++                        if (const auto * ttlv = maya::tcp::find_tlv(tlvs, maya::tcp::TlvType::TLV_TOKEN_HISTORY)) {
++                            const size_t nt = ttlv->byte_len / sizeof(int32_t);
++                            const auto * tp = reinterpret_cast<const int32_t *>(ttlv->data);
++                            smp.accept(tp, nt);
++                            back_hist.insert(back_hist.end(), tp, tp + nt);
++                        }
++
++                        seq_t & S = seqs_[(size_t) seq];
++                        const int64_t new_len = static_cast<int64_t>(meta.pos0) + static_cast<int64_t>(meta.count);
++                        if (new_len > info_.n_ctx) {
++                            throw error("TCP Back context exceeded");
++                        }
++                        if (pages_ && !pages_->reserve(seq, new_len)) throw error("TCP Back KV out of pages");
++                        spare_kv_sync();
++                        upload_pages(false);
++
++                        ensure_tcp_pinned(need_bytes);
++                        std::memcpy(tcp_pinned_, htlv->data, need_bytes);
++                        {
++                            const bool small_in = static_cast<int64_t>(meta.count) <= q4_sel_log_rows;
++                            if (!small_in) spare_scratch_out(parts_[0], static_cast<int32_t>(meta.count));
++                            small_scope sc_in(parts_[0], small_in);
++                            ops_->copy(parts_[0].L, q4_dev_forward_res(parts_[0].f), tcp_pinned_, need_bytes);
++                        }
++
++                        dummy_tokens.assign(meta.count, 0);
++                        q4_step_input si;
++                        si.T      = static_cast<int64_t>(meta.count);
++                        si.tokens = dummy_tokens.data();
++                        si.n_out  = (want_am || want_log || do_smp) ? 1 : 0;
++                        si.slot   = seq;
++                        si.flags  = opt_.repeatable ? q4_step_repeatable : 0;
++                        uint8_t * rec = host_rec(0);
++                        const bool compact_step = (meta.count <= 8u);
++                        const q4_step st = builder_->build(S.cells, si, rec, /*defer_ple=*/false, compact_step);
++                        parts_[0].f.rec  = parts_[0].rec_slots[0];
++                        upload_step_record(parts_[0], st, rec, parts_[0].L, parts_[0].rec_slots[0], false);
++                        const bool gpu_am = want_am && argmax_out_dev_ != nullptr && !opt_.repeatable;
++                        run_step(st, gpu_am, false);
++
++                        maya::tcp::StepRespHeader resp{};
++                        resp.status    = 0;
++                        resp.token_id  = 0;
++                        resp.tlv_count = 0;
++                        resp.reserved  = 0;
++                        const size_t V_sz = static_cast<size_t>(m_.hp().n_vocab);
++
++                        if (want_am) {
++                            if (gpu_am) {
++                                int32_t best = -1;
++                                ops_->copy(parts_[0].L, &best, argmax_out_dev_, sizeof(int32_t));
++                                ops_->sync(parts_[0].L);
++                                resp.token_id = static_cast<uint32_t>(best);
++                            } else {
++                                ops_->copy(parts_[0].L, back_logits.data(), parts_[0].f.logits, V_sz * sizeof(float));
++                                ops_->sync(parts_[0].L);
++                                int32_t best = 0;
++                                float bv = back_logits[0];
++                                for (size_t i = 1; i < V_sz; ++i) {
++                                    if (back_logits[i] > bv) { bv = back_logits[i]; best = static_cast<int32_t>(i); }
++                                }
++                                resp.token_id = static_cast<uint32_t>(best);
++                            }
++                            tx.resize(sizeof(resp));
++                            std::memcpy(tx.data(), &resp, sizeof(resp));
++                        } else if (do_smp) {
++                            ops_->copy(parts_[0].L, back_logits.data(), parts_[0].f.logits, V_sz * sizeof(float));
++                            ops_->sync(parts_[0].L);
++                            const int32_t tok = smp.sample(back_logits.data());
++                            smp.accept(tok);
++                            back_hist.push_back(tok);
++                            resp.token_id = static_cast<uint32_t>(tok);
++                            tx.resize(sizeof(resp));
++                            std::memcpy(tx.data(), &resp, sizeof(resp));
++                        } else if (want_log) {
++                            ops_->copy(parts_[0].L, back_logits.data(), parts_[0].f.logits, V_sz * sizeof(float));
++                            ops_->sync(parts_[0].L);
++                            resp.tlv_count = 1u;
++                            tx.resize(sizeof(resp));
++                            std::memcpy(tx.data(), &resp, sizeof(resp));
++                            maya::tcp::append_tlv(tx, maya::tcp::TlvType::TLV_LOGITS_FP32,
++                                                  back_logits.data(), static_cast<uint32_t>(V_sz * sizeof(float)));
++                        } else {
++                            tx.resize(sizeof(resp));
++                            std::memcpy(tx.data(), &resp, sizeof(resp));
++                        }
++                        if (!conn.send_frame(maya::tcp::Opcode::CMD_STEP_RESP, hdr.seq_no, tx.data(),
++                                             static_cast<uint32_t>(tx.size()), err)) {
++                            break;
++                        }
++                    } catch (const std::exception & e) {
++                        conn.send_error_best_effort(hdr.seq_no, e.what());
++                        break;
++                    }
++                    continue;
++                }
++                conn.send_error_best_effort(hdr.seq_no, "unknown opcode");
++                break;
++            }
++            conn.close();
++            reset_session();
++        }
++    }
++
+     struct dev_part {
+         int                   dev = 0;
+         q4_dev_info           di;
+@@ -3831,12 +4325,38 @@ class dev_backend final : public q4::backend {
+         total_slot_bytes_ = 0;
+         std::vector<uint64_t>   kv_bytes((size_t) n_dev_, 0);
+         std::vector<q4_mem_need> needs((size_t) n_dev_);
++        if (opt_.tcp_stage.enabled) {
++            if (n_dev_ != 1) {
++                throw error("TCP stage split MVP requires 1 local GPU per node");
++            }
++            const int32_t lo = opt_.tcp_stage.stage_begin;
++            const int32_t hi = opt_.tcp_stage.stage_end;
++            const int32_t nl = static_cast<int32_t>(hp.n_layer);
++            if (opt_.tcp_stage.is_front) {
++                if (lo != 0 || hi <= 0 || hi >= nl) {
++                    throw error("TCP Front --stage-range must satisfy 0 < hi < " + std::to_string(nl));
++                }
++            } else {
++                if (lo <= 0 || hi != nl) {
++                    throw error("TCP Back --stage-range must satisfy 0 < lo < " + std::to_string(nl) +
++                                " and hi == " + std::to_string(nl));
++                }
++            }
++            tcp_front_ = opt_.tcp_stage.is_front;
++            tcp_back_  = !opt_.tcp_stage.is_front;
++        }
+         for (int d = 0; d < n_dev_; ++d) {
+             dev_part & pt = parts_[(size_t) d];
+-            pt.il0        = cur_il;
+-            pt.il1        = cur_il + layer_counts[(size_t) d];
+-            cur_il        = pt.il1;
+-            pt.has_head   = (d == head_dev_);
++            if (opt_.tcp_stage.enabled) {
++                pt.il0      = opt_.tcp_stage.stage_begin;
++                pt.il1      = opt_.tcp_stage.stage_end;
++                pt.has_head = tcp_back_;
++            } else {
++                pt.il0      = cur_il;
++                pt.il1      = cur_il + layer_counts[(size_t) d];
++                cur_il      = pt.il1;
++                pt.has_head = (d == head_dev_);
++            }
+             pt.has_mtp    = mtp_ && pt.has_head;
+             pt.has_ple    = false;
+             pt.has_attn   = pt.has_mtp;
+@@ -3937,6 +4457,12 @@ class dev_backend final : public q4::backend {
+         std::vector<std::string> notes;
+         if (n_dev_ == 1) {
+             wo.layer_counts.clear();
++            if (opt_.tcp_stage.enabled) {
++                wo.stage_lo        = opt_.tcp_stage.stage_begin;
++                wo.stage_hi        = opt_.tcp_stage.stage_end;
++                wo.stage_has_embed = tcp_front_;
++                wo.stage_has_head  = tcp_back_;
++            }
+             const uint64_t res0 = maya::policy::reserve_for_device(opt_.vram_reserves, opt_.vram_reserve, 0);
+             const q4_mem_split ms =
+                 q4_mem_plan(m_, wo, dis[0], res0 + extra, opt_.ram_experts, needs[0], knobs, plan_);
+@@ -4093,7 +4619,7 @@ class dev_backend final : public q4::backend {
+             pt.f.attn_slots_max = dev_attn_slots(pt.di);
+             pt.f.il0            = pt.il0;
+             pt.f.il1       = pt.il1;
+-            pt.f.do_embed  = (d == 0);
++            pt.f.do_embed  = opt_.tcp_stage.enabled ? tcp_front_ : (d == 0);
+             pt.f.do_head   = pt.has_head;
+             pt.f.mtp       = pt.has_mtp;
+             pt.f.tiers     = tiers_.get();
+diff --git a/maya-core/src/exec/blocks/q4_dev_weights.cpp b/maya-core/src/exec/blocks/q4_dev_weights.cpp
+index 88993e6..df78b9c 100644
+--- a/maya-core/src/exec/blocks/q4_dev_weights.cpp
++++ b/maya-core/src/exec/blocks/q4_dev_weights.cpp
+@@ -421,6 +421,11 @@ q4w_plan q4w_make_plan(const q4::model & m, const q4w_options & opt) {
+         q4w_layer &               L = p.host.layers[il];
+         const int                 l = (int) il;
+         L.recr = hp.is_recr[il] != 0;
++        if (opt.stage_lo >= 0 && opt.stage_hi > opt.stage_lo &&
++            ((int32_t) il < opt.stage_lo || (int32_t) il >= opt.stage_hi)) {
++            L.dev = -1;
++            continue;
++        }
+         L.ple  = hp.is_ple[il] != 0;
+         L.qsa  = !L.recr && hp.is_qsa(il) && t.idx_q_proj != nullptr;
+         L.mtp  = il >= hp.n_layer;
+@@ -513,18 +518,22 @@ q4w_plan q4w_make_plan(const q4::model & m, const q4w_options & opt) {
+     }
+ 
+     // ---- the globals (q4_ref.cpp:454-463)
+-    p.host.tok_embd  = b.mat(w.tok_embd, -1);
+-    p.host.output    = b.mat(w.output, -1);
+-    if (opt.mtp) {
+-        const q4::gguf_tensor * mo = w.mtp_output;
+-        if (!mo || q4w_same_matrix(mo, w.output)) {
+-            mo = w.output;
+-        }
+-        p.host.mtp_output = b.mat(mo, -1);
++    if (opt.stage_has_embed) {
++        p.host.tok_embd = b.mat(w.tok_embd, -1);
++    }
++    if (opt.stage_has_head) {
++        p.host.output = b.mat(w.output, -1);
++        if (opt.mtp) {
++            const q4::gguf_tensor * mo = w.mtp_output;
++            if (!mo || q4w_same_matrix(mo, w.output)) {
++                mo = w.output;
++            }
++            p.host.mtp_output = b.mat(mo, -1);
++        }
++        p.host.head_norm = b.vec(w.hc_head_norm, -1);
++        p.host.head_down = b.mat(w.hc_head_down, -1);
++        p.host.head_up   = b.mat(w.hc_head_up, -1);
+     }
+-    p.host.head_norm = b.vec(w.hc_head_norm, -1);
+-    p.host.head_down = b.mat(w.hc_head_down, -1);
+-    p.host.head_up   = b.mat(w.hc_head_up, -1);
+     if (hp.has_ple()) {
+         p.ple_tab       = b.host_mat(w.ple_tok_embd);
+         p.has_ple_scale = w.ple_tok_embd_scale != nullptr;
+@@ -843,6 +852,7 @@ q4w_plan q4w_make_plan(const q4::model & m, const q4w_options & opt) {
+     }
+     for (uint32_t x : order) {
+         const uint32_t il = x / hp.n_expert, e = x % hp.n_expert;
++        if (e >= (uint32_t) p.host.layers[il].n_expert) continue;
+         const int      d  = p.layer_dev[il];
+         const uint64_t sb = ex_slot[x];
+         if (room[(size_t) d] == UINT64_MAX || sb <= room[(size_t) d]) {
+@@ -855,6 +865,7 @@ q4w_plan q4w_make_plan(const q4::model & m, const q4w_options & opt) {
+     uint64_t ram_left = opt.ram_experts;
+     for (uint32_t x : order) {
+         const uint32_t il = x / hp.n_expert, e = x % hp.n_expert;
++        if (e >= (uint32_t) p.host.layers[il].n_expert) continue;
+         q4w_tier &     tr = p.host.layers[il].expert_tier[e];
+         if (tr == q4w_tier::vram) {
+             continue;
+diff --git a/maya-core/src/exec/gpu_model.cpp b/maya-core/src/exec/gpu_model.cpp
+index dd2b999..2ce6aff 100644
+--- a/maya-core/src/exec/gpu_model.cpp
++++ b/maya-core/src/exec/gpu_model.cpp
+@@ -22044,7 +22044,7 @@ struct gpu_model::impl {
+             const bool tp_mtp_pre_512 =
+                 (!dev_info_.integrated && dev_info_.backend == "cuda" && is_tp && is_full_glm53 &&
+                  stage_last_ && mtp_enabled_ && has_glm53_mtp_weights());
+-            const uint32_t base_pre_t = tp_mtp_pre_512 ? 512u : (is_tp ? 64u : 128u);
++            const uint32_t base_pre_t = tp_mtp_pre_512 ? 512u : (is_tp ? 64u : std::clamp<uint32_t>(planned_prefill_chunk_, 128u, 1024u));
+             const uint32_t pre_t = is_full_glm53 ? std::max<uint32_t>(max_t, base_pre_t) : max_t;
+             const uint32_t pre_top_pools = std::max(1u, c.indexer_top_k / KP);
+             const uint32_t pre_n_sel     = pre_top_pools * KP + (c.idx_select_tail ? (KP - 1u) : 0u);
+@@ -22205,14 +22205,15 @@ struct gpu_model::impl {
+                 tight_drv_margin = tp_mtp_only || (vram_reserve_ <= (512ull << 20));
+                 drv_margin_b     = is_tp ? (192ull << 20) : (256ull << 20);
+                 runtime_headroom = (stage_last_ && mtp_enabled_ && has_glm53_mtp_weights())
+-                                       ? (is_tp ? ((dev_info_.backend == "cuda") ? (1536ull << 20) : (128ull << 20)) : (64ull << 20))
+-                                       : 0ull;
++                                       ? (is_tp ? ((dev_info_.backend == "cuda") ? (1536ull << 20) : (128ull << 20)) : (256ull << 20))
++                                       : (is_tp ? 0ull : (256ull << 20));
+                 if (tp_mtp_only) {
+                     // On CUDA 3x TP with single-group blk.45 MTP, keep GPU 0 headroom for p512 KV,
+                     // d_nc_win_snap, T=4 CUDA Graph capture, and a >=192 MiB dynamic LRU dma_stage cache.
+                     reserve_cap = 256ull << 20;
+                 }
+             }
++            ensure_active_slot_state();
+             dev_ops_->sync(launch_);
+             ExpertPoolFinalizeOpts g53_fopts{};
+             g53_fopts.runtime_headroom_bytes = runtime_headroom;
+@@ -24221,7 +24222,106 @@ struct gpu_model::impl {
+                         ++stats_.gpu_launches;
+                     }
+                 };
+-                if (!try_run_cpu_ram_lane_moe(gid, g53_ha, d_sel, d_wts)) {
++                bool g53_dma_done = false;
++                if (prefer_gpu_mapped_ram_experts(/*allow_repeatable_deferred=*/false, T,
++                                                  /*caller_uses_dma_stage=*/true, K) &&
++                    expert_pool_.has_ram_experts(gid)) {
++                    const int32_t fast_m = (!repeatable_ && launch_.mode.fast) ? 1 : 0;
++                    g53_dma_done = expert_pool_.run_gpu_dma_staged(
++                        *dev_ops_, launch_, gid, d_sel, static_cast<size_t>(T) * K, T,
++                        [&](const int32_t *d_sel_use, const std::vector<q4_wdesc> &ws, bool accumulate) {
++                            float *d_he          = static_cast<float *>(d_glm53_he_.ptr);
++                            const q4_wdesc &w0   = ws[0];
++                            const q4_wdesc &ed_w = ws[fused_gu ? 1u : 2u];
++                            if (fused_gu) {
++                                q4a_glm53 a{};
++                                a.op          = q4_glm53_moe_gu_clamp;
++                                a.T           = static_cast<int32_t>(T);
++                                a.n_expert    = static_cast<int32_t>(NE_c);
++                                a.top_k       = static_cast<int32_t>(K);
++                                a.mode        = fast_m;
++                                a.clamp_limit = c.swiglu_clamp_exp;
++                                a.x           = d_cur;
++                                a.sel_idx     = const_cast<int32_t *>(d_sel_use);
++                                a.out         = d_he;
++                                a.w_g         = w0;
++                                gpu_glm53(a);
++                            } else {
++                                const q4_wdesc &w1 = ws[1];
++                                if (w0.type == w1.type) {
++                                    q4a_glm53 a{};
++                                    a.op          = q4_glm53_moe_gu_clamp;
++                                    a.T           = static_cast<int32_t>(T);
++                                    a.n_expert    = static_cast<int32_t>(NE_c);
++                                    a.top_k       = static_cast<int32_t>(K);
++                                    a.mode        = fast_m;
++                                    a.clamp_limit = c.swiglu_clamp_exp;
++                                    a.x           = d_cur;
++                                    a.sel_idx     = const_cast<int32_t *>(d_sel_use);
++                                    a.out         = d_he;
++                                    a.w_g         = w0;
++                                    a.w_u         = w1;
++                                    gpu_glm53(a);
++                                } else {
++                                    float *d_eg = static_cast<float *>(d_glm53_eg_.ptr);
++                                    float *d_eu = static_cast<float *>(d_glm53_eu_.ptr);
++                                    q4a_glm53 pg{};
++                                    pg.op       = q4_glm53_moe_proj;
++                                    pg.T        = static_cast<int32_t>(T);
++                                    pg.n_expert = static_cast<int32_t>(NE_c);
++                                    pg.top_k    = static_cast<int32_t>(K);
++                                    pg.mode     = fast_m;
++                                    pg.x        = d_cur;
++                                    pg.sel_idx  = const_cast<int32_t *>(d_sel_use);
++                                    pg.out      = d_eg;
++                                    pg.w_g      = w0;
++                                    gpu_glm53(pg);
++                                    pg.out = d_eu;
++                                    pg.w_g = w1;
++                                    gpu_glm53(pg);
++                                    q4a_glm53 sw{};
++                                    sw.op          = q4_glm53_swiglu_clamp;
++                                    sw.T           = static_cast<int32_t>(T * K);
++                                    sw.E           = static_cast<int32_t>(FF);
++                                    sw.clamp_limit = c.swiglu_clamp_exp;
++                                    sw.x           = d_eg;
++                                    sw.x2          = d_eu;
++                                    sw.out         = d_he;
++                                    gpu_glm53(sw);
++                                }
++                            }
++                            dev_ops_->fill(launch_, d_glm53_de_.ptr, 0, static_cast<size_t>(T) * K * E * sizeof(float));
++                            q4a_moe ma{};
++                            if (fused_gu) ma.gate_up = w0;
++                            else { ma.gate = w0; ma.up = ws[1]; }
++                            ma.down     = ed_w;
++                            ma.cur      = d_cur;
++                            ma.ldx      = static_cast<int32_t>(E);
++                            ma.T        = static_cast<int32_t>(T);
++                            ma.sel      = const_cast<int32_t *>(d_sel_use);
++                            ma.lsel     = static_cast<int32_t>(K);
++                            ma.k0       = static_cast<int32_t>(K);
++                            ma.k_il     = static_cast<int32_t>(K);
++                            ma.wts      = d_wts;
++                            ma.lwt      = static_cast<int32_t>(K);
++                            ma.act      = d_he;
++                            ma.lda      = static_cast<int32_t>(FF);
++                            ma.lane     = static_cast<float *>(d_glm53_de_.ptr);
++                            ma.ldlane   = static_cast<int32_t>(E);
++                            ma.sh       = accumulate ? d_ffn_out : d_sout;
++                            ma.ldh      = static_cast<int32_t>(E);
++                            ma.out      = d_ffn_out;
++                            ma.ldo      = static_cast<int32_t>(E);
++                            ma.n_ff     = static_cast<int32_t>(FF);
++                            ma.n_embd   = static_cast<int32_t>(E);
++                            ma.n_expert = static_cast<int32_t>(NE_c);
++                            q4_launch l_moe = launch_;
++                            if (!repeatable_) l_moe.mode.fast_cls = q4fast_experts;
++                            dev_ops_->moe_down(l_moe, ma);
++                            ++stats_.gpu_launches;
++                        });
++                }
++                if (!g53_dma_done && !try_run_cpu_ram_lane_moe(gid, g53_ha, d_sel, d_wts)) {
+                     prepare_gpu_only_experts_checked(gid, d_sel, static_cast<size_t>(T) * K);
+ 
+                     float *d_he          = static_cast<float *>(d_glm53_he_.ptr);
+diff --git a/maya-core/src/exec/module_backend.cpp b/maya-core/src/exec/module_backend.cpp
+index 548f9c8..bf5b077 100644
+--- a/maya-core/src/exec/module_backend.cpp
++++ b/maya-core/src/exec/module_backend.cpp
+@@ -5,6 +5,8 @@
+ // q4::backend adapter over maya::loader::Registry + maya::e2e::{gpu_model,cpu_model}
+ // for all registered in-scope plug-in model modules (ik2, nemochonk, glm53, ds4, hy4).
+ #include "module_backend.h"
++#include <future>
++#include "src/exec/tcp_stage_transport.h"
+ #include "src/exec/runtime_policy.h"
+ 
+ #include "inspect.h"
+@@ -1310,6 +1312,39 @@ public:
+                         bundle_.info.n_layer, bundle_.geom, opt.gpu_ops, devs[0], opt.repeatable);
+                     if (opt.max_layers > 0) gpu_->set_max_layers(opt.max_layers);
+                     bundle_.info.execution_mode = "single-gpu";
++                    if (opt.tcp_stage.enabled) {
++                        const uint32_t nl = bundle_.info.n_layer;
++                        const uint32_t lo = static_cast<uint32_t>(opt.tcp_stage.stage_begin);
++                        const uint32_t hi = static_cast<uint32_t>(opt.tcp_stage.stage_end);
++                        if (opt.tcp_stage.is_front) {
++                            if (lo != 0u || hi == 0u || hi >= nl) {
++                                throw q4::error("TCP Front --stage-range must satisfy 0 < hi < " + std::to_string(nl));
++                            }
++                        } else {
++                            if (lo == 0u || hi != nl) {
++                                throw q4::error("TCP Back --stage-range must satisfy 0 < lo < " + std::to_string(nl) +
++                                                " and hi == " + std::to_string(nl));
++                            }
++                        }
++                        if (!gpu_->supports_layer_split()) {
++                            throw q4::error("TCP stage split MVP: model '" + bundle_.info.module_id +
++                                            "' does not support layer split");
++                        }
++                        const uint32_t cut_k = opt.tcp_stage.is_front ? hi : lo;
++                        if (bundle_.info.module_id == "ds4" || bundle_.info.module_id == "hy4") {
++                            throw q4::error("TCP stage split MVP does not support cross-group KV sharing at layer " +
++                                            std::to_string(cut_k) + " for '" + bundle_.info.module_id +
++                                            "' (requires stage_remote_yoco_kv_from in Phase 2)");
++                        }
++                        gpu_->set_stage_roles(lo, hi, opt.tcp_stage.is_front, !opt.tcp_stage.is_front,
++                                              !opt.tcp_stage.is_front);
++                        tcp_cfg_        = opt.tcp_stage;
++                        tcp_repeatable_ = opt.repeatable;
++                        tcp_dev_index_  = devs[0];
++                        tcp_front_ = opt.tcp_stage.is_front;
++                        tcp_back_  = !opt.tcp_stage.is_front;
++                        bundle_.info.execution_mode = tcp_front_ ? "tcp-front" : "tcp-back";
++                    }
+                     if (devs.size() > 1u && decline_ik2_split) {
+                         bundle_.info.tp_vetoed     = true;
+                         bundle_.info.tp_degree     = 1u;
+@@ -1353,6 +1388,9 @@ public:
+                         gpu_->set_prefix_pool_config(pcfg);
+                         gpu_->set_prefix_sharing(true, pcfg.block_tokens);
+                     }
++                    if (tcp_front_) {
++                        tcp_front_connect_and_hello();
++                    }
+                     apply_expert_profile(*gpu_);
+                     if (opt.n_threads > 0) {
+                         gpu_->set_cpu_ram_lane(true, opt.n_threads);
+@@ -1588,9 +1626,13 @@ public:
+         info_.experts_tp_replica_bytes = 0;
+         info_.embd_input = bundle_.info.vision_supported;
+         auto *h_stage = head_stage();
+-        info_.mtp = gpu_ ? gpu_->has_mtp()
+-                         : (h_stage ? h_stage->has_mtp()
+-                                    : (cpu_dfly2_ != nullptr || cpu_dspark_xs2_ != nullptr));
++        if (tcp_front_) {
++            info_.mtp = tcp_back_has_mtp_;
++        } else {
++            info_.mtp = gpu_ ? gpu_->has_mtp()
++                             : (h_stage ? h_stage->has_mtp()
++                                        : (cpu_dfly2_ != nullptr || cpu_dspark_xs2_ != nullptr));
++        }
+         if (opt.require_mtp && !info_.mtp) {
+             throw q4::error(opt.model_path + ": --require-mtp was requested, but module " + bundle_.info.module_id +
+                             " has no usable MTP block");
+@@ -1605,9 +1647,10 @@ public:
+             (nc_tp_active_ || glm53_tp_active_ || hy4_tp_active_ ||
+              (!ds4_tp_active_ && !lm_head_on_lead_ && h_stage->supports_lm_head_on_lead() &&
+               bundle_.info.module_id != "ik2" && bundle_.info.module_id != "ds4"));
+-        info_.verify_window = gpu_ ? static_cast<int32_t>(gpu_->verify_window_max())
+-                                   : (staged_supports_window ? static_cast<int32_t>(h_stage->verify_window_max())
+-                                                             : (cpu_ ? cpu_->verify_window_max() : 0));
++        info_.verify_window = tcp_front_ ? static_cast<int32_t>(tcp_back_verify_window_)
++                                         : (gpu_ ? static_cast<int32_t>(gpu_->verify_window_max())
++                                                 : (staged_supports_window ? static_cast<int32_t>(h_stage->verify_window_max())
++                                                                           : (cpu_ ? cpu_->verify_window_max() : 0)));
+         bundle_.info.mtp_available = info_.mtp;
+         if (gpu_) {
+             const auto dsnap = gpu_->dfly2_snap();
+@@ -1677,9 +1720,21 @@ public:
+     }
+ 
+     ~plugin_backend() override {
++        try { tcp_drain_inflight(); } catch (...) {}
++        if (gpu_) {
++            for (int i = 0; i < 2; ++i) {
++                if (tcp_pinned_[i] != nullptr) {
++                    gpu_->ledger_dev_ops().release(tcp_dev_index_, tcp_pinned_[i], q4_mem::host_pinned);
++                    tcp_pinned_[i] = nullptr;
++                    tcp_pinned_bytes_[i] = 0;
++                }
++            }
++        }
+         maya::exec::retire_local_unusable_owner_token(unusable_owner_token_);
+     }
+ 
++    bool supports_remote_sampling() const override { return tcp_front_; }
++    void run_tcp_stage_worker() override { tcp_back_worker_loop(); }
+     const q4::backend_info &info() const override {
+         sync_hy4_helper_state();
+         maybe_refresh_expert_info();
+@@ -1800,6 +1855,9 @@ public:
+         seqs_[s].alive       = true;
+         seqs_[s].lifetime_id = lid;
+         maya::exec::clear_local_unusable_owner_token(unusable_owner_token_, seq);
++        if (tcp_front_ && tcp_conn_.is_open()) {
++            tcp_send_kv_op(maya::tcp::KvOpType::KV_CLEAR, 0u);
++        }
+     }
+ 
+     void seq_copy(int32_t src, int32_t dst) override {
+@@ -2220,6 +2278,10 @@ public:
+                 if (!stages_.empty()) {
+                     run_multigpu_step_all(ubuf.data(), static_cast<uint32_t>(in.n), opt.verify_window,
+                                           opt.logits_out, opt.argmax_out);
++                } else if (tcp_front_ && gpu_) {
++                    tcp_front_step_all(ubuf.data(), static_cast<uint32_t>(seqs_[slot].len),
++                                       static_cast<uint32_t>(in.n), opt.verify_window,
++                                       opt.logits_out, opt.argmax_out);
+                 } else if (gpu_) {
+                     gpu_->forward_all(ubuf.data(), static_cast<uint32_t>(in.n), opt.verify_window,
+                                       opt.logits_out, opt.argmax_out);
+@@ -2285,7 +2347,7 @@ public:
+                             last_logits = std::move(row);
+                         }
+                     }
+-                } else if (((want_argmax && is_final) || want_all_argmax) && take == 1 && gpu_) {
++                } else if (((want_argmax && is_final) || want_all_argmax) && take == 1 && gpu_ && !tcp_front_) {
+                     const uint32_t tok = static_cast<uint32_t>(in.tokens[done]);
+                     device_mutated = true;
+                     const int32_t best = static_cast<int32_t>(gpu_->forward_argmax(tok));
+@@ -2301,9 +2363,30 @@ public:
+                         ubuf[static_cast<size_t>(i)] = static_cast<uint32_t>(in.tokens[done + i]);
+                     }
+                     device_mutated = true;
+-                    std::vector<float> row =
+-                        gpu_ ? gpu_->forward(ubuf.data(), static_cast<uint32_t>(take), opt.allow_prefix_attach)
+-                             : cpu_->forward(ubuf.data(), static_cast<uint32_t>(take), opt.allow_prefix_attach);
++                    std::vector<float> row;
++                    if (tcp_front_ && gpu_) {
++                        const uint32_t pos0_u = static_cast<uint32_t>(seqs_[slot].len);
++                        const bool want_rsmp  = is_final && opt.remote_sample != nullptr && opt.sampled_out != nullptr;
++                        const bool want_ram   = is_final && want_argmax && !want_rsmp;
++                        const bool want_rlog  = (want_all && opt.logits_out != nullptr) || (want_last && is_final && !want_rsmp && !want_ram);
++                        const int32_t * hp    = (done == 0 && opt.remote_history != nullptr) ? opt.remote_history : nullptr;
++                        const size_t    hn    = (done == 0) ? opt.remote_history_n : 0u;
++                        const bool      rs    = (done == 0 && opt.remote_reset_sampler);
++                        int32_t picked = -1;
++                        if (want_rlog) row.resize(info_.n_vocab);
++                        tcp_front_step(ubuf.data(), pos0_u, static_cast<uint32_t>(take),
++                                       want_ram, want_rlog, want_rsmp, rs, opt.remote_sample, opt.remote_seed,
++                                       hp, hn, picked, want_rlog ? row.data() : nullptr);
++                        if (want_ram) {
++                            last_argmax = picked;
++                            have_argmax = true;
++                        } else if (want_rsmp) {
++                            *opt.sampled_out = picked;
++                        }
++                    } else {
++                        row = gpu_ ? gpu_->forward(ubuf.data(), static_cast<uint32_t>(take), opt.allow_prefix_attach)
++                                   : cpu_->forward(ubuf.data(), static_cast<uint32_t>(take), opt.allow_prefix_attach);
++                    }
+                     if (want_all && opt.logits_out) {
+                         opt.logits_out->insert(opt.logits_out->end(), row.begin(), row.end());
+                         if (opt.argmax_out) {
+@@ -2416,6 +2499,9 @@ public:
+             throw q4::error(e.what());
+         }
+         const int32_t id = next_rp_id_++;
++        if (tcp_front_ && tcp_conn_.is_open()) {
++            tcp_send_rp_op(maya::tcp::Opcode::CMD_RP_TAKE, maya::tcp::Opcode::CMD_RP_TAKE_ACK, id, ent.pos);
++        }
+         q4::restore_point rp{};
+         rp.id = id;
+         rp.pos = ent.pos;
+@@ -2425,6 +2511,9 @@ public:
+     }
+ 
+     void rp_free(int32_t rp) override {
++        if (tcp_front_ && tcp_conn_.is_open() && rps_.count(rp)) {
++            try { tcp_send_rp_op(maya::tcp::Opcode::CMD_RP_FREE, maya::tcp::Opcode::CMD_RP_FREE_ACK, rp, 0); } catch (...) {}
++        }
+         rps_.erase(rp);
+     }
+ 
+@@ -2440,6 +2529,10 @@ public:
+         select_model_slot(slot);
+         try {
+             decode_fixed_state(it->second.bytes.data(), it->second.bytes.size());
++            if (tcp_front_ && tcp_conn_.is_open()) {
++                tcp_send_rp_op(maya::tcp::Opcode::CMD_RP_RESTORE, maya::tcp::Opcode::CMD_RP_RESTORE_ACK, rp, it->second.pos);
++                tcp_cached_draft_valid_ = false;
++            }
+         } catch (const std::exception &e) {
+             throw q4::error(e.what());
+         }
+@@ -2915,6 +3008,9 @@ public:
+         try {
+             if (gpu_) {
+                 gpu_->window_keep(keep_u32);
++                if (tcp_front_ && tcp_conn_.is_open()) {
++                    tcp_send_window_keep(keep_u32);
++                }
+             } else if (!stages_.empty()) {
+                 run_multigpu_window_keep(keep_u32);
+             }
+@@ -3129,6 +3225,10 @@ public:
+         if (!info_.mtp || n_max <= 0 || last_token < 0 || static_cast<uint32_t>(last_token) >= info_.n_vocab) {
+             return 0;
+         }
++        if (const char *dm = std::getenv("MAYA_MTP_MAX_DRAFT"); dm && dm[0]) {
++            const long cap = std::strtol(dm, nullptr, 10);
++            if (cap >= 1 && cap < n_max) n_max = static_cast<int32_t>(cap);
++        }
+         const uint32_t slot = static_cast<uint32_t>(seq);
+         if (seqs_[slot].drafter_desynced) {
+             throw q4::error("draft: drafter state was invalidated by cancel rollback without token history; "
+@@ -3136,6 +3236,9 @@ public:
+         }
+         select_model_slot(slot);
+         try {
++            if (tcp_front_ && tcp_conn_.is_open()) {
++                return tcp_front_draft_mtp(static_cast<uint32_t>(last_token), n_max, p_min, out, p_out);
++            }
+             if (gpu_) {
+                 return gpu_->draft_mtp(static_cast<uint32_t>(last_token), n_max, p_min, out, p_out);
+             }
+@@ -3541,6 +3644,701 @@ private:
+         return maya::exec::peek_state_position(data, n, maya::exec::kMagicQ4RF);
+     }
+ 
++
++    // ---- TCP cross-host pipeline stage split (Phase 1+2: DMA Prefill, Chunk Pipeline, KDA RP Sync, Dual-PC MTP) ----
++    maya::tcp::TcpStageConfig tcp_cfg_;
++    bool                      tcp_front_ = false;
++    bool                      tcp_back_  = false;
++    bool                      tcp_repeatable_ = false;
++    bool                      tcp_back_has_mtp_ = false;
++    uint32_t                  tcp_back_verify_window_ = 0u;
++    int                       tcp_dev_index_  = 0;
++    maya::tcp::TcpConnection  tcp_conn_;
++    std::vector<uint8_t>      tcp_tx_[2];
++    std::vector<uint8_t>      tcp_rx_;
++    void *                    tcp_pinned_[2]       = {nullptr, nullptr};
++    size_t                    tcp_pinned_bytes_[2] = {0, 0};
++    int                       tcp_slot_            = 0;
++    std::future<void>         tcp_inflight_;
++    bool                      tcp_cached_draft_valid_ = false;
++    maya::tcp::MtpDraftWire   tcp_cached_draft_{};
++
++    void ensure_tcp_pinned(q4_dev_ops & ops, size_t bytes, int slot = 0) {
++        if (bytes == 0 || tcp_pinned_bytes_[slot] >= bytes) return;
++        if (tcp_pinned_[slot] != nullptr) {
++            ops.release(tcp_dev_index_, tcp_pinned_[slot], q4_mem::host_pinned);
++            tcp_pinned_[slot]       = nullptr;
++            tcp_pinned_bytes_[slot] = 0;
++        }
++        const size_t alloc_b = std::max<size_t>(bytes, 256u * 1024u);
++        tcp_pinned_[slot]          = ops.alloc(tcp_dev_index_, alloc_b, q4_mem::host_pinned);
++        tcp_pinned_bytes_[slot]    = alloc_b;
++    }
++
++    void tcp_drain_inflight() {
++        if (tcp_inflight_.valid()) {
++            tcp_inflight_.get();
++        }
++    }
++
++    static maya::tcp::SamplerParamsWire mod_to_wire_sampler(const q4::sampling_params & sp, uint64_t seed) {
++        maya::tcp::SamplerParamsWire w{};
++        w.rng_seed          = seed;
++        w.temperature       = sp.temperature;
++        w.top_p             = sp.top_p;
++        w.top_k             = sp.top_k;
++        w.min_p             = sp.min_p;
++        w.repeat_penalty    = sp.repeat_penalty;
++        w.repeat_last_n     = sp.penalty_last_n;
++        w.frequency_penalty = sp.frequency_penalty;
++        w.presence_penalty  = sp.presence_penalty;
++        return w;
++    }
++
++    static q4::sampling_params mod_from_wire_sampler(const maya::tcp::SamplerParamsWire & w) {
++        q4::sampling_params sp;
++        sp.temperature       = w.temperature;
++        sp.top_p             = w.top_p;
++        sp.top_k             = w.top_k;
++        sp.min_p             = w.min_p;
++        sp.repeat_penalty    = w.repeat_penalty;
++        sp.penalty_last_n    = w.repeat_last_n;
++        sp.frequency_penalty = w.frequency_penalty;
++        sp.presence_penalty  = w.presence_penalty;
++        return sp;
++    }
++
++    maya::tcp::HelloPayload mod_hello_payload() const {
++        maya::tcp::HelloPayload h{};
++        std::strncpy(h.model_id, bundle_.info.module_id.c_str(), sizeof(h.model_id) - 1);
++        h.n_layers        = bundle_.info.n_layer;
++        h.n_vocab         = bundle_.info.n_vocab;
++        h.stage_begin     = static_cast<uint32_t>(tcp_cfg_.stage_begin);
++        h.stage_end       = static_cast<uint32_t>(tcp_cfg_.stage_end);
++        h.bytes_per_token = static_cast<uint32_t>(gpu_->stage_stream_row_bytes());
++        h.repeatable_mode = tcp_repeatable_ ? 1u : 0u;
++        h.has_mtp         = (tcp_back_ && bundle_.info.module_id == "glm53" && gpu_->has_mtp()) ? 1u : 0u;
++        h.verify_window   = (h.has_mtp != 0u) ? static_cast<uint32_t>(gpu_->verify_window_max()) : 0u;
++        return h;
++    }
++
++    void tcp_front_connect_and_hello() {
++        std::string host, err;
++        uint16_t port = 0;
++        if (!maya::tcp::parse_host_port(tcp_cfg_.endpoint, host, port, err)) throw q4::error("TCP Front: " + err);
++        if (!tcp_conn_.connect(host, port, tcp_cfg_.timeout_ms, err)) throw q4::error("TCP Front: " + err);
++        const auto hello = mod_hello_payload();
++        if (!tcp_conn_.send_frame(maya::tcp::Opcode::CMD_HELLO, tcp_conn_.next_seq(), &hello, sizeof(hello), err)) {
++            throw q4::error("TCP Front HELLO send failed: " + err);
++        }
++        maya::tcp::TcpFrameHeader rh{};
++        if (!tcp_conn_.recv_frame(rh, tcp_rx_, err)) throw q4::error("TCP Front HELLO recv failed: " + err);
++        if (rh.opcode != static_cast<uint16_t>(maya::tcp::Opcode::CMD_HELLO_ACK) ||
++            tcp_rx_.size() != sizeof(maya::tcp::HelloPayload)) {
++            throw q4::error("TCP Back rejected HELLO");
++        }
++        maya::tcp::HelloPayload back{};
++        std::memcpy(&back, tcp_rx_.data(), sizeof(back));
++        if (std::strncmp(hello.model_id, back.model_id, sizeof(hello.model_id)) != 0 ||
++            hello.n_layers != back.n_layers || hello.n_vocab != back.n_vocab ||
++            hello.stage_end != back.stage_begin || back.stage_end != hello.n_layers ||
++            hello.bytes_per_token != back.bytes_per_token || hello.repeatable_mode != back.repeatable_mode) {
++            throw q4::error("TCP Front/Back HELLO mismatch");
++        }
++        tcp_back_has_mtp_       = (back.has_mtp != 0u);
++        tcp_back_verify_window_ = back.verify_window;
++    }
++
++    void tcp_send_kv_op(maya::tcp::KvOpType op, uint32_t new_len) {
++        tcp_drain_inflight();
++        tcp_cached_draft_valid_ = false;
++        maya::tcp::KvOpPayload kp{static_cast<uint32_t>(op), new_len};
++        std::string err;
++        if (!tcp_conn_.send_frame(maya::tcp::Opcode::CMD_KV_OP, tcp_conn_.next_seq(), &kp, sizeof(kp), err)) {
++            throw q4::error("TCP Front KV_OP send failed: " + err);
++        }
++        maya::tcp::TcpFrameHeader rh{};
++        if (!tcp_conn_.recv_frame(rh, tcp_rx_, err) ||
++            rh.opcode != static_cast<uint16_t>(maya::tcp::Opcode::CMD_KV_OP_ACK)) {
++            throw q4::error("TCP Back KV_OP failed: " + err);
++        }
++    }
++
++    void tcp_send_rp_op(maya::tcp::Opcode req_op, maya::tcp::Opcode ack_op, int32_t rp_id, int64_t pos) {
++        tcp_drain_inflight();
++        maya::tcp::RpPayload rp{rp_id, pos};
++        std::string err;
++        if (!tcp_conn_.send_frame(req_op, tcp_conn_.next_seq(), &rp, sizeof(rp), err)) {
++            throw q4::error("TCP Front RP op send failed: " + err);
++        }
++        maya::tcp::TcpFrameHeader rh{};
++        if (!tcp_conn_.recv_frame(rh, tcp_rx_, err) || rh.opcode != static_cast<uint16_t>(ack_op)) {
++            throw q4::error("TCP Back RP op failed: " + err);
++        }
++    }
++
++    void tcp_send_window_keep(uint32_t keep_len) {
++        tcp_drain_inflight();
++        tcp_cached_draft_valid_ = false;
++        maya::tcp::WindowKeepPayload wp{};
++        wp.keep_len         = keep_len;
++        wp.draft_last_token = -1;
++        wp.draft_n_max      = 0;
++        wp.draft_p_min      = 0.5f;
++        std::string err;
++        if (!tcp_conn_.send_frame(maya::tcp::Opcode::CMD_WINDOW_KEEP, tcp_conn_.next_seq(), &wp, sizeof(wp), err)) {
++            throw q4::error("TCP Front WINDOW_KEEP send failed: " + err);
++        }
++        maya::tcp::TcpFrameHeader rh{};
++        if (!tcp_conn_.recv_frame(rh, tcp_rx_, err) ||
++            rh.opcode != static_cast<uint16_t>(maya::tcp::Opcode::CMD_WINDOW_KEEP_ACK)) {
++            throw q4::error("TCP Back WINDOW_KEEP failed: " + err);
++        }
++    }
++
++    int32_t tcp_front_draft_mtp(uint32_t last_token, int32_t n_max, float p_min,
++                                std::vector<int32_t> & out, std::vector<float> & p_out) {
++        tcp_drain_inflight();
++        if (tcp_cached_draft_valid_ && tcp_cached_draft_.last_token == static_cast<int32_t>(last_token)) {
++            tcp_cached_draft_valid_ = false;
++            const uint32_t nd = std::min<uint32_t>(tcp_cached_draft_.n_draft, static_cast<uint32_t>(std::min(n_max, 8)));
++            for (uint32_t i = 0; i < nd; ++i) {
++                if (tcp_cached_draft_.probs[i] >= p_min) {
++                    out.push_back(tcp_cached_draft_.ids[i]);
++                    p_out.push_back(tcp_cached_draft_.probs[i]);
++                } else {
++                    break;
++                }
++            }
++            return static_cast<int32_t>(out.size());
++        }
++        tcp_cached_draft_valid_ = false;
++        maya::tcp::DraftMtpReq req{last_token, n_max, p_min};
++        std::string err;
++        if (!tcp_conn_.send_frame(maya::tcp::Opcode::CMD_DRAFT_MTP, tcp_conn_.next_seq(), &req, sizeof(req), err)) {
++            throw q4::error("TCP Front CMD_DRAFT_MTP send failed: " + err);
++        }
++        maya::tcp::TcpFrameHeader rh{};
++        if (!tcp_conn_.recv_frame(rh, tcp_rx_, err) ||
++            rh.opcode != static_cast<uint16_t>(maya::tcp::Opcode::CMD_DRAFT_MTP_RESP) ||
++            tcp_rx_.size() != sizeof(maya::tcp::MtpDraftWire)) {
++            throw q4::error("TCP Back CMD_DRAFT_MTP failed: " + err);
++        }
++        maya::tcp::MtpDraftWire w{};
++        std::memcpy(&w, tcp_rx_.data(), sizeof(w));
++        const uint32_t nd = std::min<uint32_t>(w.n_draft, 8u);
++        for (uint32_t i = 0; i < nd; ++i) {
++            out.push_back(w.ids[i]);
++            p_out.push_back(w.probs[i]);
++        }
++        return static_cast<int32_t>(out.size());
++    }
++
++    void tcp_front_step(const uint32_t * tokens, uint32_t pos0, uint32_t count,
++                        bool want_argmax, bool want_logits, bool do_sample, bool reset_sampler,
++                        const q4::sampling_params * sp, uint64_t seed,
++                        const int32_t * hist_ptr, size_t hist_n, int32_t & token_out, float * logits_dst) {
++        tcp_cached_draft_valid_ = false;
++        gpu_->prepare_stage_step(tokens, count);
++        if (count == 1u) {
++            gpu_->run_stage_t1(tokens[0], false, false, nullptr, nullptr);
++        } else {
++            gpu_->run_stage_prefill(tokens, count, nullptr);
++        }
++        const size_t hop_bytes = static_cast<size_t>(count) * gpu_->stage_stream_row_bytes();
++        q4_dev_ops & ops = gpu_->ledger_dev_ops();
++        const int slot = tcp_slot_;
++        ensure_tcp_pinned(ops, hop_bytes, slot);
++        q4_launch L{tcp_dev_index_, q4_queue_compute, {}};
++        ops.copy(L, tcp_pinned_[slot], gpu_->stage_stream_ptr(), hop_bytes);
++        ops.sync(L);
++
++        const bool async_pipeline = (!want_argmax && !want_logits && !do_sample && count > 1u);
++        const bool want_piggy_mtp = (!async_pipeline && tcp_back_has_mtp_ && (want_argmax || do_sample));
++
++        maya::tcp::StepMeta meta{};
++        meta.pos0      = pos0;
++        meta.count     = count;
++        meta.flags     = (want_argmax ? maya::tcp::FLAG_WANT_ARGMAX : 0u) |
++                         (want_logits ? maya::tcp::FLAG_WANT_LOGITS : 0u) |
++                         (do_sample ? maya::tcp::FLAG_DO_SAMPLE : 0u) |
++                         (reset_sampler ? maya::tcp::FLAG_RESET_SAMPLER : 0u) |
++                         (want_piggy_mtp ? maya::tcp::FLAG_WANT_MTP_DRAFT : 0u);
++        const bool send_hist = (hist_ptr != nullptr && hist_n > 0);
++        meta.tlv_count = send_hist ? 2u : 1u;
++        if ((do_sample || reset_sampler) && sp) meta.sampler = mod_to_wire_sampler(*sp, seed);
++
++        // Drain any previous in-flight async chunk before using tcp_conn_
++        tcp_drain_inflight();
++
++        auto & txbuf = tcp_tx_[slot];
++        txbuf.resize(sizeof(meta));
++        std::memcpy(txbuf.data(), &meta, sizeof(meta));
++        maya::tcp::append_tlv(txbuf, maya::tcp::TlvType::TLV_HIDDEN_FP32,
++                              tcp_pinned_[slot], static_cast<uint32_t>(hop_bytes));
++        if (send_hist) {
++            maya::tcp::append_tlv(txbuf, maya::tcp::TlvType::TLV_TOKEN_HISTORY,
++                                  hist_ptr, static_cast<uint32_t>(hist_n * sizeof(int32_t)));
++        }
++
++        if (async_pipeline) {
++            const uint32_t seq_no = tcp_conn_.next_seq();
++            tcp_slot_ ^= 1;
++            tcp_inflight_ = std::async(std::launch::async, [this, slot, seq_no]() {
++                std::string aerr;
++                if (!tcp_conn_.send_frame(maya::tcp::Opcode::CMD_STEP, seq_no,
++                                          tcp_tx_[slot].data(), static_cast<uint32_t>(tcp_tx_[slot].size()), aerr)) {
++                    throw q4::error("TCP Front async CMD_STEP send failed: " + aerr);
++                }
++                maya::tcp::TcpFrameHeader arh{};
++                if (!tcp_conn_.recv_frame(arh, tcp_rx_, aerr)) {
++                    throw q4::error("TCP Front async CMD_STEP_RESP recv failed: " + aerr);
++                }
++                if (arh.opcode == static_cast<uint16_t>(maya::tcp::Opcode::CMD_ERROR)) {
++                    std::string msg(reinterpret_cast<const char *>(tcp_rx_.data()), tcp_rx_.size());
++                    throw q4::error("TCP Back error: " + msg);
++                }
++                if (arh.opcode != static_cast<uint16_t>(maya::tcp::Opcode::CMD_STEP_RESP) ||
++                    tcp_rx_.size() < sizeof(maya::tcp::StepRespHeader)) {
++                    throw q4::error("TCP Front async: unexpected STEP_RESP");
++                }
++            });
++            token_out = 0;
++            return;
++        }
++
++        const auto t0 = std::chrono::steady_clock::now();
++        std::string err;
++        if (!tcp_conn_.send_frame(maya::tcp::Opcode::CMD_STEP, tcp_conn_.next_seq(),
++                                  txbuf.data(), static_cast<uint32_t>(txbuf.size()), err)) {
++            throw q4::error("TCP Front CMD_STEP send failed: " + err);
++        }
++        maya::tcp::TcpFrameHeader rh{};
++        if (!tcp_conn_.recv_frame(rh, tcp_rx_, err)) {
++            throw q4::error("TCP Front CMD_STEP_RESP recv failed: " + err);
++        }
++        if (rh.opcode == static_cast<uint16_t>(maya::tcp::Opcode::CMD_ERROR)) {
++            std::string msg(reinterpret_cast<const char *>(tcp_rx_.data()), tcp_rx_.size());
++            throw q4::error("TCP Back error: " + msg);
++        }
++        if (rh.opcode != static_cast<uint16_t>(maya::tcp::Opcode::CMD_STEP_RESP) ||
++            tcp_rx_.size() < sizeof(maya::tcp::StepRespHeader)) {
++            throw q4::error("TCP Front: unexpected STEP_RESP");
++        }
++        maya::tcp::StepRespHeader resp{};
++        std::memcpy(&resp, tcp_rx_.data(), sizeof(resp));
++        if (resp.status != 0) throw q4::error("TCP Back step returned error status");
++        if (maya::tcp::tcp_debug_enabled()) {
++            const double rtt_ms = std::chrono::duration<double, std::milli>(
++                std::chrono::steady_clock::now() - t0).count();
++            std::fprintf(stderr, "[maya-tcp] step pos0=%u T=%u flags=0x%x resp_payload=%uB tok=%u rtt=%.3fms\n",
++                         pos0, count, meta.flags, rh.payload_len, resp.token_id, rtt_ms);
++        }
++        token_out = static_cast<int32_t>(resp.token_id);
++        if (resp.tlv_count > 0u) {
++            std::vector<maya::tcp::TlvView> tlvs;
++            if (!maya::tcp::parse_tlvs(tcp_rx_.data() + sizeof(resp),
++                                       tcp_rx_.size() - sizeof(resp), resp.tlv_count, tlvs, err)) {
++                throw q4::error("TCP Front TLV parse failed: " + err);
++            }
++            if (want_logits && logits_dst) {
++                const auto * ltlv = maya::tcp::find_tlv(tlvs, maya::tcp::TlvType::TLV_LOGITS_FP32);
++                const size_t need = static_cast<size_t>(bundle_.info.n_vocab) * sizeof(float);
++                if (!ltlv || ltlv->byte_len != need) throw q4::error("TCP Front: missing TLV_LOGITS_FP32");
++                std::memcpy(logits_dst, ltlv->data, need);
++            }
++            if (const auto * dtlv = maya::tcp::find_tlv(tlvs, maya::tcp::TlvType::TLV_MTP_DRAFT)) {
++                if (dtlv->byte_len == sizeof(maya::tcp::MtpDraftWire)) {
++                    std::memcpy(&tcp_cached_draft_, dtlv->data, sizeof(tcp_cached_draft_));
++                    tcp_cached_draft_valid_ = true;
++                }
++            }
++        }
++    }
++
++    void tcp_front_step_all(const uint32_t * tokens, uint32_t pos0, uint32_t count, bool verify_window,
++                            std::vector<float> * logits_out, std::vector<int32_t> * argmax_out) {
++        tcp_drain_inflight();
++        tcp_cached_draft_valid_ = false;
++        gpu_->prepare_stage_step(tokens, count);
++        gpu_->run_stage_prefill_all(tokens, count, verify_window, nullptr, nullptr);
++        const size_t hop_bytes = static_cast<size_t>(count) * gpu_->stage_stream_row_bytes();
++        q4_dev_ops & ops = gpu_->ledger_dev_ops();
++        ensure_tcp_pinned(ops, hop_bytes, 0);
++        q4_launch L{tcp_dev_index_, q4_queue_compute, {}};
++        ops.copy(L, tcp_pinned_[0], gpu_->stage_stream_ptr(), hop_bytes);
++        ops.sync(L);
++
++        const bool want_log = (logits_out != nullptr);
++        const bool want_am  = (argmax_out != nullptr && !want_log);
++        maya::tcp::StepMeta meta{};
++        meta.pos0      = pos0;
++        meta.count     = count;
++        meta.flags     = maya::tcp::FLAG_ALL_LOGITS |
++                         (verify_window ? maya::tcp::FLAG_RECORD_WINDOW : 0u) |
++                         (want_log ? maya::tcp::FLAG_WANT_LOGITS : 0u) |
++                         (want_am ? maya::tcp::FLAG_WANT_ARGMAX : 0u);
++        meta.tlv_count = 1u;
++
++        auto & txbuf = tcp_tx_[0];
++        txbuf.resize(sizeof(meta));
++        std::memcpy(txbuf.data(), &meta, sizeof(meta));
++        maya::tcp::append_tlv(txbuf, maya::tcp::TlvType::TLV_HIDDEN_FP32,
++                              tcp_pinned_[0], static_cast<uint32_t>(hop_bytes));
++        std::string err;
++        if (!tcp_conn_.send_frame(maya::tcp::Opcode::CMD_STEP, tcp_conn_.next_seq(),
++                                  txbuf.data(), static_cast<uint32_t>(txbuf.size()), err)) {
++            throw q4::error("TCP Front step_all send failed: " + err);
++        }
++        maya::tcp::TcpFrameHeader rh{};
++        if (!tcp_conn_.recv_frame(rh, tcp_rx_, err)) {
++            throw q4::error("TCP Front step_all recv failed: " + err);
++        }
++        if (rh.opcode == static_cast<uint16_t>(maya::tcp::Opcode::CMD_ERROR)) {
++            std::string msg(reinterpret_cast<const char *>(tcp_rx_.data()), tcp_rx_.size());
++            throw q4::error("TCP Back error: " + msg);
++        }
++        if (rh.opcode != static_cast<uint16_t>(maya::tcp::Opcode::CMD_STEP_RESP) ||
++            tcp_rx_.size() < sizeof(maya::tcp::StepRespHeader)) {
++            throw q4::error("TCP Front step_all: unexpected STEP_RESP");
++        }
++        maya::tcp::StepRespHeader resp{};
++        std::memcpy(&resp, tcp_rx_.data(), sizeof(resp));
++        if (resp.status != 0) throw q4::error("TCP Back step_all returned error status");
++        std::vector<maya::tcp::TlvView> tlvs;
++        if (!maya::tcp::parse_tlvs(tcp_rx_.data() + sizeof(resp),
++                                   tcp_rx_.size() - sizeof(resp), resp.tlv_count, tlvs, err)) {
++            throw q4::error("TCP Front step_all TLV parse failed: " + err);
++        }
++        if (want_log) {
++            const auto * ltlv = maya::tcp::find_tlv(tlvs, maya::tcp::TlvType::TLV_LOGITS_FP32);
++            const size_t need = static_cast<size_t>(count) * bundle_.info.n_vocab * sizeof(float);
++            if (!ltlv || ltlv->byte_len != need) throw q4::error("TCP Front step_all: missing TLV_LOGITS_FP32");
++            const size_t old_sz = logits_out->size();
++            logits_out->resize(old_sz + static_cast<size_t>(count) * bundle_.info.n_vocab);
++            std::memcpy(logits_out->data() + old_sz, ltlv->data, need);
++            if (argmax_out) {
++                for (uint32_t i = 0; i < count; ++i) {
++                    const float * row = logits_out->data() + old_sz + static_cast<size_t>(i) * bundle_.info.n_vocab;
++                    argmax_out->push_back(q4::greedy_pick(row, bundle_.info.n_vocab));
++                }
++            }
++        } else if (want_am) {
++            const auto * atlv = maya::tcp::find_tlv(tlvs, maya::tcp::TlvType::TLV_ARGMAX_IDS);
++            const size_t need = static_cast<size_t>(count) * sizeof(int32_t);
++            if (!atlv || atlv->byte_len != need) throw q4::error("TCP Front step_all: missing TLV_ARGMAX_IDS");
++            const auto * ids = reinterpret_cast<const int32_t *>(atlv->data);
++            argmax_out->insert(argmax_out->end(), ids, ids + count);
++        }
++    }
++
++    void tcp_back_worker_loop() {
++        if (!tcp_back_ || !gpu_) throw q4::error("run_tcp_stage_worker called on non-Back module_backend");
++        std::string host, err;
++        uint16_t port = 0;
++        if (!maya::tcp::parse_host_port(tcp_cfg_.endpoint, host, port, err)) throw q4::error("TCP Back: " + err);
++        maya::tcp::TcpListener listener;
++        if (!listener.bind_and_listen(host, port, err)) throw q4::error("TCP Back: " + err);
++        const auto local_hello = mod_hello_payload();
++        std::fprintf(stderr, "[maya-tcp] back worker ready on %s (model=%s L%u-%u/%u bpt=%u mtp=%u vw=%u)\n",
++                     tcp_cfg_.endpoint.c_str(), local_hello.model_id,
++                     local_hello.stage_begin, local_hello.stage_end, local_hello.n_layers,
++                     local_hello.bytes_per_token, local_hello.has_mtp, local_hello.verify_window);
++        std::fflush(stderr);
++
++        q4::sampler smp(static_cast<int32_t>(bundle_.info.n_vocab));
++        q4::sampling_params last_sp{};
++        uint64_t last_seed = 0;
++        std::vector<int32_t> back_hist;
++        struct BackRpEntry {
++            int64_t              pos = 0;
++            std::vector<uint8_t> state;
++            std::vector<int32_t> hist;
++        };
++        std::unordered_map<int32_t, BackRpEntry> back_rps;
++        std::vector<uint32_t> dummy_tokens;
++        std::vector<uint8_t> rx, tx;
++        q4_dev_ops & ops = gpu_->ledger_dev_ops();
++        q4_launch L{tcp_dev_index_, q4_queue_compute, {}};
++
++        auto reset_session = [&]() {
++            gpu_->reset();
++            back_hist.clear();
++            back_rps.clear();
++            smp.reset(q4::sampling_params{}, 0u);
++        };
++
++        for (;;) {
++            maya::tcp::TcpConnection conn;
++            if (!listener.accept_one(conn, tcp_cfg_.timeout_ms, err)) continue;
++            reset_session();
++            bool handshaked = false;
++            for (;;) {
++                maya::tcp::TcpFrameHeader hdr{};
++                if (!conn.recv_frame(hdr, rx, err)) break;
++                const auto op = static_cast<maya::tcp::Opcode>(hdr.opcode);
++                if (op == maya::tcp::Opcode::CMD_HELLO) {
++                    if (rx.size() != sizeof(maya::tcp::HelloPayload)) {
++                        conn.send_error_best_effort(hdr.seq_no, "bad HELLO");
++                        break;
++                    }
++                    maya::tcp::HelloPayload front{};
++                    std::memcpy(&front, rx.data(), sizeof(front));
++                    if (std::strncmp(front.model_id, local_hello.model_id, sizeof(front.model_id)) != 0 ||
++                        front.n_layers != local_hello.n_layers || front.n_vocab != local_hello.n_vocab ||
++                        front.stage_end != local_hello.stage_begin || local_hello.stage_end != front.n_layers ||
++                        front.bytes_per_token != local_hello.bytes_per_token ||
++                        front.repeatable_mode != local_hello.repeatable_mode) {
++                        conn.send_error_best_effort(hdr.seq_no, "HELLO mismatch");
++                        break;
++                    }
++                    if (!conn.send_frame(maya::tcp::Opcode::CMD_HELLO_ACK, hdr.seq_no,
++                                         &local_hello, sizeof(local_hello), err)) break;
++                    handshaked = true;
++                    continue;
++                }
++                if (!handshaked) { conn.send_error_best_effort(hdr.seq_no, "need HELLO"); break; }
++                if (op == maya::tcp::Opcode::CMD_RESET) {
++                    reset_session();
++                    if (!conn.send_frame(maya::tcp::Opcode::CMD_RESET_ACK, hdr.seq_no, nullptr, 0, err)) break;
++                    continue;
++                }
++                if (op == maya::tcp::Opcode::CMD_KV_OP) {
++                    maya::tcp::KvOpPayload kp{};
++                    if (rx.size() != sizeof(kp)) break;
++                    std::memcpy(&kp, rx.data(), sizeof(kp));
++                    if (static_cast<maya::tcp::KvOpType>(kp.op) == maya::tcp::KvOpType::KV_CLEAR) {
++                        gpu_->reset();
++                        back_hist.clear();
++                        smp.reset(last_sp, last_seed);
++                    } else if (static_cast<maya::tcp::KvOpType>(kp.op) == maya::tcp::KvOpType::KV_TRIM) {
++                        if (kp.new_len == 0u || bundle_.info.module_id == "glm53") {
++                            gpu_->reset();
++                            back_hist.clear();
++                            smp.reset(last_sp, last_seed);
++                        } else {
++                            gpu_->rewind(kp.new_len);
++                            if (back_hist.size() > kp.new_len) back_hist.resize(kp.new_len);
++                            smp.reset(last_sp, last_seed);
++                            if (!back_hist.empty()) smp.accept(back_hist.data(), back_hist.size());
++                        }
++                    }
++                    if (!conn.send_frame(maya::tcp::Opcode::CMD_KV_OP_ACK, hdr.seq_no, nullptr, 0, err)) break;
++                    continue;
++                }
++                if (op == maya::tcp::Opcode::CMD_RP_TAKE) {
++                    try {
++                        maya::tcp::RpPayload rp{};
++                        if (rx.size() != sizeof(rp)) throw q4::error("bad RP_TAKE");
++                        std::memcpy(&rp, rx.data(), sizeof(rp));
++                        BackRpEntry ent;
++                        ent.pos = rp.pos;
++                        encode_fixed_state(ent.state);
++                        ent.hist = back_hist;
++                        back_rps[rp.rp_id] = std::move(ent);
++                        if (!conn.send_frame(maya::tcp::Opcode::CMD_RP_TAKE_ACK, hdr.seq_no, nullptr, 0, err)) break;
++                    } catch (const std::exception & e) {
++                        conn.send_error_best_effort(hdr.seq_no, e.what());
++                        break;
++                    }
++                    continue;
++                }
++                if (op == maya::tcp::Opcode::CMD_RP_RESTORE) {
++                    try {
++                        maya::tcp::RpPayload rp{};
++                        if (rx.size() != sizeof(rp)) throw q4::error("bad RP_RESTORE");
++                        std::memcpy(&rp, rx.data(), sizeof(rp));
++                        auto it = back_rps.find(rp.rp_id);
++                        if (it == back_rps.end()) throw q4::error("unknown Back rp_id");
++                        decode_fixed_state(it->second.state.data(), it->second.state.size());
++                        back_hist = it->second.hist;
++                        smp.reset(last_sp, last_seed);
++                        if (!back_hist.empty()) smp.accept(back_hist.data(), back_hist.size());
++                        if (!conn.send_frame(maya::tcp::Opcode::CMD_RP_RESTORE_ACK, hdr.seq_no, nullptr, 0, err)) break;
++                    } catch (const std::exception & e) {
++                        conn.send_error_best_effort(hdr.seq_no, e.what());
++                        break;
++                    }
++                    continue;
++                }
++                if (op == maya::tcp::Opcode::CMD_RP_FREE) {
++                    maya::tcp::RpPayload rp{};
++                    if (rx.size() == sizeof(rp)) {
++                        std::memcpy(&rp, rx.data(), sizeof(rp));
++                        back_rps.erase(rp.rp_id);
++                    }
++                    if (!conn.send_frame(maya::tcp::Opcode::CMD_RP_FREE_ACK, hdr.seq_no, nullptr, 0, err)) break;
++                    continue;
++                }
++                if (op == maya::tcp::Opcode::CMD_WINDOW_KEEP) {
++                    try {
++                        maya::tcp::WindowKeepPayload wp{};
++                        if (rx.size() != sizeof(wp)) throw q4::error("bad WINDOW_KEEP");
++                        std::memcpy(&wp, rx.data(), sizeof(wp));
++                        gpu_->window_keep(wp.keep_len);
++                        if (back_hist.size() > wp.keep_len) {
++                            back_hist.resize(wp.keep_len);
++                            smp.reset(last_sp, last_seed);
++                            if (!back_hist.empty()) smp.accept(back_hist.data(), back_hist.size());
++                        }
++                        if (!conn.send_frame(maya::tcp::Opcode::CMD_WINDOW_KEEP_ACK, hdr.seq_no, nullptr, 0, err)) break;
++                    } catch (const std::exception & e) {
++                        conn.send_error_best_effort(hdr.seq_no, e.what());
++                        break;
++                    }
++                    continue;
++                }
++                if (op == maya::tcp::Opcode::CMD_DRAFT_MTP) {
++                    try {
++                        maya::tcp::DraftMtpReq req{};
++                        if (rx.size() != sizeof(req)) throw q4::error("bad DRAFT_MTP");
++                        std::memcpy(&req, rx.data(), sizeof(req));
++                        std::vector<int32_t> dids;
++                        std::vector<float>   dprobs;
++                        if (gpu_->has_mtp()) {
++                            gpu_->draft_mtp(req.last_token, req.n_max, req.p_min, dids, dprobs);
++                        }
++                        maya::tcp::MtpDraftWire w{};
++                        w.last_token = static_cast<int32_t>(req.last_token);
++                        w.n_draft    = static_cast<uint32_t>(std::min<size_t>(dids.size(), 8u));
++                        for (uint32_t i = 0; i < w.n_draft; ++i) {
++                            w.ids[i]   = dids[i];
++                            w.probs[i] = (i < dprobs.size()) ? dprobs[i] : 1.0f;
++                        }
++                        if (!conn.send_frame(maya::tcp::Opcode::CMD_DRAFT_MTP_RESP, hdr.seq_no,
++                                             &w, sizeof(w), err)) break;
++                    } catch (const std::exception & e) {
++                        conn.send_error_best_effort(hdr.seq_no, e.what());
++                        break;
++                    }
++                    continue;
++                }
++                if (op == maya::tcp::Opcode::CMD_STEP) {
++                    try {
++                        if (rx.size() < sizeof(maya::tcp::StepMeta)) throw q4::error("truncated STEP");
++                        maya::tcp::StepMeta meta{};
++                        std::memcpy(&meta, rx.data(), sizeof(meta));
++                        std::vector<maya::tcp::TlvView> tlvs;
++                        if (!maya::tcp::parse_tlvs(rx.data() + sizeof(meta), rx.size() - sizeof(meta),
++                                                   meta.tlv_count, tlvs, err)) throw q4::error(err);
++                        const auto * htlv = maya::tcp::find_tlv(tlvs, maya::tcp::TlvType::TLV_HIDDEN_FP32);
++                        const size_t need = static_cast<size_t>(meta.count) * local_hello.bytes_per_token;
++                        if (!htlv || htlv->byte_len != need) throw q4::error("TLV_HIDDEN_FP32 mismatch");
++                        const bool want_am   = (meta.flags & maya::tcp::FLAG_WANT_ARGMAX) != 0;
++                        const bool want_log  = (meta.flags & maya::tcp::FLAG_WANT_LOGITS) != 0;
++                        const bool do_smp    = (meta.flags & maya::tcp::FLAG_DO_SAMPLE) != 0;
++                        const bool all_log   = (meta.flags & maya::tcp::FLAG_ALL_LOGITS) != 0;
++                        const bool rec_win   = (meta.flags & maya::tcp::FLAG_RECORD_WINDOW) != 0;
++                        const bool want_mtp  = (meta.flags & maya::tcp::FLAG_WANT_MTP_DRAFT) != 0;
++                        if ((meta.flags & maya::tcp::FLAG_RESET_SAMPLER) != 0) {
++                            last_sp   = mod_from_wire_sampler(meta.sampler);
++                            last_seed = meta.sampler.rng_seed;
++                            smp.reset(last_sp, last_seed);
++                            back_hist.clear();
++                        }
++                        if (const auto * ttlv = maya::tcp::find_tlv(tlvs, maya::tcp::TlvType::TLV_TOKEN_HISTORY)) {
++                            const size_t nt = ttlv->byte_len / sizeof(int32_t);
++                            const auto * tp = reinterpret_cast<const int32_t *>(ttlv->data);
++                            smp.accept(tp, nt);
++                            back_hist.insert(back_hist.end(), tp, tp + nt);
++                        }
++                        dummy_tokens.assign(meta.count, 0u);
++                        gpu_->prepare_stage_step(dummy_tokens.data(), meta.count);
++                        ensure_tcp_pinned(ops, need, 0);
++                        std::memcpy(tcp_pinned_[0], htlv->data, need);
++                        ops.copy(L, gpu_->stage_stream_ptr(), tcp_pinned_[0], need);
++
++                        maya::tcp::StepRespHeader resp{};
++                        resp.status = 0;
++                        tx.resize(sizeof(resp));
++
++                        if (all_log) {
++                            std::vector<float>   all_logits;
++                            std::vector<int32_t> all_argmax;
++                            gpu_->run_stage_prefill_all(dummy_tokens.data(), meta.count, rec_win,
++                                                        want_log ? &all_logits : nullptr,
++                                                        want_am ? &all_argmax : nullptr);
++                            if (want_log) {
++                                resp.tlv_count = 1u;
++                                std::memcpy(tx.data(), &resp, sizeof(resp));
++                                maya::tcp::append_tlv(tx, maya::tcp::TlvType::TLV_LOGITS_FP32,
++                                                      all_logits.data(), static_cast<uint32_t>(all_logits.size() * sizeof(float)));
++                            } else if (want_am) {
++                                resp.tlv_count = 1u;
++                                std::memcpy(tx.data(), &resp, sizeof(resp));
++                                maya::tcp::append_tlv(tx, maya::tcp::TlvType::TLV_ARGMAX_IDS,
++                                                      all_argmax.data(), static_cast<uint32_t>(all_argmax.size() * sizeof(int32_t)));
++                            } else {
++                                std::memcpy(tx.data(), &resp, sizeof(resp));
++                            }
++                        } else {
++                            uint32_t am_out = 0u;
++                            std::vector<float> logits;
++                            if (meta.count == 1u) {
++                                gpu_->run_stage_t1(0u, want_am, (want_log || do_smp),
++                                                   want_am ? &am_out : nullptr,
++                                                   (want_log || do_smp) ? &logits : nullptr);
++                            } else {
++                                gpu_->run_stage_prefill(dummy_tokens.data(), meta.count,
++                                                        (want_am || want_log || do_smp) ? &logits : nullptr);
++                                if (want_am && !logits.empty()) {
++                                    am_out = static_cast<uint32_t>(q4::greedy_pick(logits.data(), bundle_.info.n_vocab));
++                                }
++                            }
++                            uint32_t picked_tok = 0u;
++                            if (want_am) {
++                                picked_tok = am_out;
++                                resp.token_id = am_out;
++                            } else if (do_smp) {
++                                const int32_t tok = smp.sample(logits.data());
++                                smp.accept(tok);
++                                back_hist.push_back(tok);
++                                picked_tok = static_cast<uint32_t>(tok);
++                                resp.token_id = picked_tok;
++                            }
++                            uint32_t n_tlvs = 0u;
++                            if (want_log) ++n_tlvs;
++                            maya::tcp::MtpDraftWire dw{};
++                            bool have_dw = false;
++                            if (want_mtp && (want_am || do_smp) && gpu_->has_mtp()) {
++                                std::vector<int32_t> dids;
++                                std::vector<float>   dprobs;
++                                gpu_->draft_mtp(picked_tok, 1, 0.0f, dids, dprobs);
++                                dw.last_token = static_cast<int32_t>(picked_tok);
++                                dw.n_draft    = static_cast<uint32_t>(std::min<size_t>(dids.size(), 8u));
++                                for (uint32_t i = 0; i < dw.n_draft; ++i) {
++                                    dw.ids[i]   = dids[i];
++                                    dw.probs[i] = (i < dprobs.size()) ? dprobs[i] : 1.0f;
++                                }
++                                have_dw = true;
++                                ++n_tlvs;
++                            }
++                            resp.tlv_count = n_tlvs;
++                            std::memcpy(tx.data(), &resp, sizeof(resp));
++                            if (want_log) {
++                                maya::tcp::append_tlv(tx, maya::tcp::TlvType::TLV_LOGITS_FP32,
++                                                      logits.data(), static_cast<uint32_t>(logits.size() * sizeof(float)));
++                            }
++                            if (have_dw) {
++                                maya::tcp::append_tlv(tx, maya::tcp::TlvType::TLV_MTP_DRAFT,
++                                                      &dw, sizeof(dw));
++                            }
++                        }
++                        if (!conn.send_frame(maya::tcp::Opcode::CMD_STEP_RESP, hdr.seq_no,
++                                             tx.data(), static_cast<uint32_t>(tx.size()), err)) break;
++                    } catch (const std::exception & e) {
++                        conn.send_error_best_effort(hdr.seq_no, e.what());
++                        break;
++                    }
++                    continue;
++                }
++                conn.send_error_best_effort(hdr.seq_no, "unknown opcode");
++                break;
++            }
++        }
++    }
++    // ---- end TCP cross-host pipeline stage split ----
++
+     void reset_model() {
+         if (gpu_) gpu_->reset();
+         for (auto &st : stages_) st->reset();
+diff --git a/maya-core/src/exec/module_backend.h b/maya-core/src/exec/module_backend.h
+index 74c5b00..e158cf1 100644
+--- a/maya-core/src/exec/module_backend.h
++++ b/maya-core/src/exec/module_backend.h
+@@ -11,6 +11,7 @@
+ #include "q4_mmproj.h"
+ #include "src/backend/backend_abi.h"
+ #include "src/exec/runtime_policy.h"
++#include "src/exec/tcp_stage_transport.h"
+ 
+ #include <cstdint>
+ #include <memory>
+@@ -54,6 +55,7 @@ struct module_backend_options {
+     std::string kv_v_type;    // optional typed V precision (when distinct from kv_type)
+     int32_t kv_tail_tokens = 0; // optional FP16 tail window for quantized KV
+     std::string profile_path; // optional --profile path for ExpertPool
++    maya::tcp::TcpStageConfig tcp_stage; // optional TCP cross-host stage split (MVP Phase 1)
+     std::string mmproj_path;  // optional --mmproj vision projector GGUF (refused on text-only hy4)
+     bool enable_vision_lend = true; // enable VLEND/VRECLAIM on vision-capable modules
+     bool mtp = false;         // enable built-in / attached GPU MTP drafting
+diff --git a/maya-core/src/exec/runtime_policy.h b/maya-core/src/exec/runtime_policy.h
+index 9fb977e..a294cb0 100644
+--- a/maya-core/src/exec/runtime_policy.h
++++ b/maya-core/src/exec/runtime_policy.h
+@@ -1067,7 +1067,14 @@ inline bool prefer_gpu_mapped_ram_experts(const std::string &backend_name,
+         if (repeatable || !all_gpu_accessible_all) return false;
+         if (!cpu_ram_lane_enabled || force_cpu_ram_lane_env == 0) return true;
+         if (!caller_uses_dma_stage || !can_dma_stage_ram) return false;
+-        if (T_rows > 16u) return true;
++        static const uint32_t dma_min_t = []() -> uint32_t {
++            if (const char *v = std::getenv("MAYA_GLM53_DMA_MIN_T"); v && v[0]) {
++                const long n = std::strtol(v, nullptr, 10);
++                if (n >= 1 && n <= 1024) return static_cast<uint32_t>(n);
++            }
++            return 17u;
++        }();
++        if (T_rows >= dma_min_t) return true;
+         constexpr uint64_t kMaxColdRamBytesPerTok = 600ull << 20;
+         if (est_cold_ram_bytes_per_tok == 0ull || est_cold_ram_bytes_per_tok > kMaxColdRamBytesPerTok) {
+             return false;
+diff --git a/maya-core/src/exec/tcp_stage_transport.cpp b/maya-core/src/exec/tcp_stage_transport.cpp
+new file mode 100644
+index 0000000..03f2160
+--- /dev/null
++++ b/maya-core/src/exec/tcp_stage_transport.cpp
+@@ -0,0 +1,552 @@
++// SPDX-License-Identifier: Apache-2.0
++// TCP cross-host pipeline stage transport for MayaEngine v2.0.0 (MVP Phase 1).
++
++#include "tcp_stage_transport.h"
++
++#include <algorithm>
++#include <cerrno>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++#ifdef _WIN32
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <winsock2.h>
++#include <ws2tcpip.h>
++#else
++#include <arpa/inet.h>
++#include <netdb.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <poll.h>
++#include <sys/socket.h>
++#include <sys/types.h>
++#include <unistd.h>
++#endif
++
++namespace maya::tcp {
++
++namespace {
++
++#ifdef _WIN32
++using raw_sock_t = SOCKET;
++constexpr raw_sock_t kInvalidSock = INVALID_SOCKET;
++
++struct WsaInitGuard {
++    WsaInitGuard() {
++        WSADATA wsa{};
++        (void) WSAStartup(MAKEWORD(2, 2), &wsa);
++    }
++    ~WsaInitGuard() { WSACleanup(); }
++};
++
++void ensure_net_init() {
++    static WsaInitGuard guard;
++    (void) guard;
++}
++
++int last_sock_err() { return WSAGetLastError(); }
++
++std::string sock_err_str(int code) { return "WSA error " + std::to_string(code); }
++
++void close_raw_sock(raw_sock_t s) noexcept {
++    if (s != kInvalidSock) closesocket(s);
++}
++
++bool set_nonblocking(raw_sock_t s, bool nb) {
++    u_long mode = nb ? 1 : 0;
++    return ioctlsocket(s, FIONBIO, &mode) == 0;
++}
++
++int poll_sock(raw_sock_t s, bool for_write, int timeout_ms) {
++    WSAPOLLFD pfd{};
++    pfd.fd     = s;
++    pfd.events = for_write ? POLLOUT : POLLIN;
++    return WSAPoll(&pfd, 1, timeout_ms);
++}
++#else
++using raw_sock_t = int;
++constexpr raw_sock_t kInvalidSock = -1;
++
++void ensure_net_init() {}
++
++int last_sock_err() { return errno; }
++
++std::string sock_err_str(int code) {
++    const char * s = std::strerror(code);
++    return s ? std::string(s) : ("errno " + std::to_string(code));
++}
++
++void close_raw_sock(raw_sock_t s) noexcept {
++    if (s >= 0) ::close(s);
++}
++
++int poll_sock(raw_sock_t s, bool for_write, int timeout_ms) {
++    struct pollfd pfd{};
++    pfd.fd     = s;
++    pfd.events = for_write ? POLLOUT : POLLIN;
++    for (;;) {
++        int rc = ::poll(&pfd, 1, timeout_ms);
++        if (rc < 0 && errno == EINTR) continue;
++        return rc;
++    }
++}
++#endif
++
++raw_sock_t to_raw(intptr_t fd) noexcept {
++#ifdef _WIN32
++    return fd < 0 ? INVALID_SOCKET : static_cast<SOCKET>(fd);
++#else
++    return static_cast<int>(fd);
++#endif
++}
++
++intptr_t from_raw(raw_sock_t s) noexcept {
++#ifdef _WIN32
++    return s == INVALID_SOCKET ? -1 : static_cast<intptr_t>(s);
++#else
++    return static_cast<intptr_t>(s);
++#endif
++}
++
++int configured_sockbuf_bytes() {
++    constexpr int kDefault = 4 * 1024 * 1024; // 4 MiB for 5GbE LAN
++    if (const char * v = std::getenv("MAYA_TCP_SOCKBUF_BYTES"); v && *v) {
++        char * end = nullptr;
++        long parsed = std::strtol(v, &end, 10);
++        if (end && end != v && parsed >= 65536 && parsed <= 64 * 1024 * 1024) {
++            return static_cast<int>(parsed);
++        }
++    }
++    return kDefault;
++}
++
++void tune_connected_socket(raw_sock_t s) {
++    int one = 1;
++    (void) setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&one), sizeof(one));
++    int buf = configured_sockbuf_bytes();
++    (void) setsockopt(s, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char *>(&buf), sizeof(buf));
++    (void) setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char *>(&buf), sizeof(buf));
++}
++
++} // namespace
++
++bool tcp_debug_enabled() {
++    static const bool en = []() {
++        const char * v = std::getenv("MAYA_TCP_DEBUG");
++        return v && v[0] != '\0' && std::strcmp(v, "0") != 0;
++    }();
++    return en;
++}
++
++bool parse_stage_range(const std::string & spec, int32_t & lo_out, int32_t & hi_out, std::string & err) {
++    const size_t colon = spec.find(':');
++    if (colon == std::string::npos || colon == 0 || colon + 1 >= spec.size() ||
++        spec.find(':', colon + 1) != std::string::npos) {
++        err = "--stage-range expects <lo>:<hi> (e.g. 0:20 or 20:40), got '" + spec + "'";
++        return false;
++    }
++    auto parse_i32 = [](const std::string & s, int32_t & out) -> bool {
++        char * end = nullptr;
++        errno = 0;
++        long v = std::strtol(s.c_str(), &end, 10);
++        if (errno != 0 || !end || *end != '\0' || v < 0 || v > 100000) return false;
++        out = static_cast<int32_t>(v);
++        return true;
++    };
++    int32_t lo = -1, hi = -1;
++    if (!parse_i32(spec.substr(0, colon), lo) || !parse_i32(spec.substr(colon + 1), hi) || lo >= hi) {
++        err = "--stage-range invalid bounds '" + spec + "' (need 0 <= lo < hi)";
++        return false;
++    }
++    lo_out = lo;
++    hi_out = hi;
++    return true;
++}
++
++bool parse_host_port(const std::string & spec, std::string & host_out, uint16_t & port_out, std::string & err) {
++    const size_t colon = spec.rfind(':');
++    if (colon == std::string::npos || colon == 0 || colon + 1 >= spec.size()) {
++        err = "expected <host:port>, got '" + spec + "'";
++        return false;
++    }
++    std::string host = spec.substr(0, colon);
++    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
++        host = host.substr(1, host.size() - 2);
++    }
++    std::string port_s = spec.substr(colon + 1);
++    char * end = nullptr;
++    errno = 0;
++    long p = std::strtol(port_s.c_str(), &end, 10);
++    if (errno != 0 || !end || *end != '\0' || p <= 0 || p > 65535) {
++        err = "invalid TCP port in '" + spec + "'";
++        return false;
++    }
++    host_out = std::move(host);
++    port_out = static_cast<uint16_t>(p);
++    return true;
++}
++
++void append_tlv(std::vector<uint8_t> & buf, TlvType type, const void * data, uint32_t byte_len) {
++    TlvHeader th{};
++    th.type     = static_cast<uint16_t>(type);
++    th.reserved = 0;
++    th.byte_len = byte_len;
++    const size_t old = buf.size();
++    buf.resize(old + sizeof(TlvHeader) + byte_len);
++    std::memcpy(buf.data() + old, &th, sizeof(TlvHeader));
++    if (byte_len > 0 && data) {
++        std::memcpy(buf.data() + old + sizeof(TlvHeader), data, byte_len);
++    }
++}
++
++bool parse_tlvs(const uint8_t * base, size_t len, uint32_t expected_count,
++                std::vector<TlvView> & out, std::string & err) {
++    out.clear();
++    out.reserve(expected_count);
++    size_t off = 0;
++    for (uint32_t i = 0; i < expected_count; ++i) {
++        if (off + sizeof(TlvHeader) > len) {
++            err = "truncated TLV header at index " + std::to_string(i);
++            return false;
++        }
++        TlvHeader th{};
++        std::memcpy(&th, base + off, sizeof(TlvHeader));
++        off += sizeof(TlvHeader);
++        if (off + th.byte_len > len) {
++            err = "truncated TLV payload at index " + std::to_string(i);
++            return false;
++        }
++        TlvView tv{};
++        tv.type     = static_cast<TlvType>(th.type);
++        tv.data     = base + off;
++        tv.byte_len = th.byte_len;
++        out.push_back(tv);
++        off += th.byte_len;
++    }
++    if (off != len) {
++        err = "trailing bytes after TLVs (" + std::to_string(len - off) + " bytes)";
++        return false;
++    }
++    return true;
++}
++
++const TlvView * find_tlv(const std::vector<TlvView> & tlvs, TlvType type) {
++    for (const auto & tv : tlvs) {
++        if (tv.type == type) return &tv;
++    }
++    return nullptr;
++}
++
++// ---------------------------------------------------------------- TcpConnection
++
++TcpConnection::~TcpConnection() { close(); }
++
++TcpConnection::TcpConnection(TcpConnection && other) noexcept
++    : fd_(other.fd_), timeout_ms_(other.timeout_ms_), seq_no_(other.seq_no_) {
++    other.fd_ = -1;
++}
++
++TcpConnection & TcpConnection::operator=(TcpConnection && other) noexcept {
++    if (this != &other) {
++        close();
++        fd_         = other.fd_;
++        timeout_ms_ = other.timeout_ms_;
++        seq_no_     = other.seq_no_;
++        other.fd_   = -1;
++    }
++    return *this;
++}
++
++void TcpConnection::close() noexcept {
++    raw_sock_t s = to_raw(fd_);
++    if (s != kInvalidSock) {
++        close_raw_sock(s);
++        fd_ = -1;
++    }
++}
++
++bool TcpConnection::is_open() const noexcept { return to_raw(fd_) != kInvalidSock; }
++
++void TcpConnection::adopt_fd(intptr_t fd, uint32_t timeout_ms) {
++    close();
++    fd_         = fd;
++    timeout_ms_ = timeout_ms;
++    seq_no_     = 0;
++    raw_sock_t s = to_raw(fd_);
++    if (s != kInvalidSock) tune_connected_socket(s);
++}
++
++bool TcpConnection::connect(const std::string & host, uint16_t port, uint32_t timeout_ms, std::string & err) {
++    ensure_net_init();
++    close();
++    timeout_ms_ = timeout_ms;
++    seq_no_     = 0;
++
++    struct addrinfo hints{};
++    hints.ai_family   = AF_UNSPEC;
++    hints.ai_socktype = SOCK_STREAM;
++    struct addrinfo * res = nullptr;
++    const std::string port_str = std::to_string(port);
++    const int gai = getaddrinfo(host.c_str(), port_str.c_str(), &hints, &res);
++    if (gai != 0 || !res) {
++        err = "getaddrinfo(" + host + ":" + port_str + ") failed: " + gai_strerror(gai);
++        return false;
++    }
++
++    raw_sock_t s = kInvalidSock;
++    std::string last_err;
++    for (struct addrinfo * ai = res; ai != nullptr; ai = ai->ai_next) {
++        s = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
++        if (s == kInvalidSock) {
++            last_err = sock_err_str(last_sock_err());
++            continue;
++        }
++        if (::connect(s, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) == 0) {
++            break;
++        }
++        last_err = sock_err_str(last_sock_err());
++        close_raw_sock(s);
++        s = kInvalidSock;
++    }
++    freeaddrinfo(res);
++
++    if (s == kInvalidSock) {
++        err = "TCP connect to " + host + ":" + port_str + " failed: " + last_err;
++        return false;
++    }
++    tune_connected_socket(s);
++    fd_ = from_raw(s);
++    return true;
++}
++
++bool TcpConnection::send_all(const void * data, size_t len, std::string & err) {
++    raw_sock_t s = to_raw(fd_);
++    if (s == kInvalidSock) {
++        err = "TCP send on closed socket";
++        return false;
++    }
++    const auto * ptr = static_cast<const uint8_t *>(data);
++    size_t sent = 0;
++    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms_);
++    while (sent < len) {
++        auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                          deadline - std::chrono::steady_clock::now())
++                          .count();
++        if (rem_ms <= 0) {
++            err = "TCP send timeout after " + std::to_string(timeout_ms_) + " ms";
++            return false;
++        }
++        int prc = poll_sock(s, /*for_write=*/true, static_cast<int>(std::min<long long>(rem_ms, 5000)));
++        if (prc == 0) continue;
++        if (prc < 0) {
++            err = "TCP poll(send) failed: " + sock_err_str(last_sock_err());
++            return false;
++        }
++#ifdef _WIN32
++        int chunk = static_cast<int>(std::min<size_t>(len - sent, 16u * 1024u * 1024u));
++        int n     = ::send(s, reinterpret_cast<const char *>(ptr + sent), chunk, 0);
++        if (n <= 0) {
++            err = "TCP send failed: " + sock_err_str(last_sock_err());
++            return false;
++        }
++#else
++        ssize_t n = ::send(s, ptr + sent, len - sent, MSG_NOSIGNAL);
++        if (n < 0) {
++            if (errno == EINTR) continue;
++            err = "TCP send failed: " + sock_err_str(last_sock_err());
++            return false;
++        }
++        if (n == 0) {
++            err = "TCP peer closed during send";
++            return false;
++        }
++#endif
++        sent += static_cast<size_t>(n);
++    }
++    return true;
++}
++
++bool TcpConnection::recv_all(void * data, size_t len, std::string & err) {
++    raw_sock_t s = to_raw(fd_);
++    if (s == kInvalidSock) {
++        err = "TCP recv on closed socket";
++        return false;
++    }
++    auto * ptr = static_cast<uint8_t *>(data);
++    size_t got = 0;
++    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms_);
++    while (got < len) {
++        auto rem_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
++                          deadline - std::chrono::steady_clock::now())
++                          .count();
++        if (rem_ms <= 0) {
++            err = "TCP recv timeout after " + std::to_string(timeout_ms_) + " ms";
++            return false;
++        }
++        int prc = poll_sock(s, /*for_write=*/false, static_cast<int>(std::min<long long>(rem_ms, 5000)));
++        if (prc == 0) continue;
++        if (prc < 0) {
++            err = "TCP poll(recv) failed: " + sock_err_str(last_sock_err());
++            return false;
++        }
++#ifdef _WIN32
++        int chunk = static_cast<int>(std::min<size_t>(len - got, 16u * 1024u * 1024u));
++        int n     = ::recv(s, reinterpret_cast<char *>(ptr + got), chunk, 0);
++        if (n == 0) {
++            err = "TCP peer closed connection";
++            return false;
++        }
++        if (n < 0) {
++            err = "TCP recv failed: " + sock_err_str(last_sock_err());
++            return false;
++        }
++#else
++        ssize_t n = ::recv(s, ptr + got, len - got, 0);
++        if (n < 0) {
++            if (errno == EINTR) continue;
++            err = "TCP recv failed: " + sock_err_str(last_sock_err());
++            return false;
++        }
++        if (n == 0) {
++            err = "TCP peer closed connection";
++            return false;
++        }
++#endif
++        got += static_cast<size_t>(n);
++    }
++    return true;
++}
++
++bool TcpConnection::send_frame(Opcode op, uint32_t seq_no, const void * payload, uint32_t payload_len,
++                               std::string & err) {
++    if (payload_len > kMaxPayloadBytes) {
++        err = "TCP frame payload exceeds 512 MiB cap";
++        return false;
++    }
++    TcpFrameHeader hdr{};
++    hdr.magic       = kFrameMagic;
++    hdr.version     = kProtoVersion;
++    hdr.opcode      = static_cast<uint16_t>(op);
++    hdr.seq_no      = seq_no;
++    hdr.payload_len = payload_len;
++    if (!send_all(&hdr, sizeof(hdr), err)) return false;
++    if (payload_len > 0 && payload) {
++        if (!send_all(payload, payload_len, err)) return false;
++    }
++    return true;
++}
++
++bool TcpConnection::recv_frame(TcpFrameHeader & hdr_out, std::vector<uint8_t> & payload_out, std::string & err) {
++    if (!recv_all(&hdr_out, sizeof(hdr_out), err)) return false;
++    if (hdr_out.magic != kFrameMagic) {
++        err = "TCP frame bad magic";
++        return false;
++    }
++    if (hdr_out.version != kProtoVersion) {
++        err = "TCP frame unsupported protocol version " + std::to_string(hdr_out.version);
++        return false;
++    }
++    if (hdr_out.payload_len > kMaxPayloadBytes) {
++        err = "TCP frame payload too large (" + std::to_string(hdr_out.payload_len) + " bytes)";
++        return false;
++    }
++    payload_out.resize(hdr_out.payload_len);
++    if (hdr_out.payload_len > 0) {
++        if (!recv_all(payload_out.data(), hdr_out.payload_len, err)) return false;
++    }
++    return true;
++}
++
++void TcpConnection::send_error_best_effort(uint32_t seq_no, const std::string & msg) noexcept {
++    if (!is_open()) return;
++    std::string ignored;
++    const uint32_t len = static_cast<uint32_t>(std::min<size_t>(msg.size(), 4096u));
++    (void) send_frame(Opcode::CMD_ERROR, seq_no, msg.data(), len, ignored);
++}
++
++// ---------------------------------------------------------------- TcpListener
++
++TcpListener::~TcpListener() { close(); }
++
++void TcpListener::close() noexcept {
++    raw_sock_t s = to_raw(listen_fd_);
++    if (s != kInvalidSock) {
++        close_raw_sock(s);
++        listen_fd_ = -1;
++    }
++}
++
++bool TcpListener::is_open() const noexcept { return to_raw(listen_fd_) != kInvalidSock; }
++
++bool TcpListener::bind_and_listen(const std::string & host, uint16_t port, std::string & err) {
++    ensure_net_init();
++    close();
++
++    struct addrinfo hints{};
++    hints.ai_family   = AF_UNSPEC;
++    hints.ai_socktype = SOCK_STREAM;
++    hints.ai_flags    = AI_PASSIVE;
++    struct addrinfo * res = nullptr;
++    const std::string port_str = std::to_string(port);
++    const char * node = (host.empty() || host == "0.0.0.0" || host == "*") ? nullptr : host.c_str();
++    if (host == "0.0.0.0") {
++        hints.ai_family = AF_INET;
++    }
++    const int gai = getaddrinfo(node, port_str.c_str(), &hints, &res);
++    if (gai != 0 || !res) {
++        err = "getaddrinfo(" + host + ":" + port_str + ") failed: " + gai_strerror(gai);
++        return false;
++    }
++
++    raw_sock_t s = kInvalidSock;
++    std::string last_err;
++    for (struct addrinfo * ai = res; ai != nullptr; ai = ai->ai_next) {
++        s = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
++        if (s == kInvalidSock) {
++            last_err = sock_err_str(last_sock_err());
++            continue;
++        }
++        int one = 1;
++        (void) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&one), sizeof(one));
++        if (::bind(s, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) == 0 && ::listen(s, 4) == 0) {
++            break;
++        }
++        last_err = sock_err_str(last_sock_err());
++        close_raw_sock(s);
++        s = kInvalidSock;
++    }
++    freeaddrinfo(res);
++
++    if (s == kInvalidSock) {
++        err = "TCP bind/listen on " + host + ":" + port_str + " failed: " + last_err;
++        return false;
++    }
++    listen_fd_ = from_raw(s);
++    return true;
++}
++
++bool TcpListener::accept_one(TcpConnection & conn_out, uint32_t io_timeout_ms, std::string & err) {
++    raw_sock_t ls = to_raw(listen_fd_);
++    if (ls == kInvalidSock) {
++        err = "accept on closed listener";
++        return false;
++    }
++    for (;;) {
++        raw_sock_t cs = ::accept(ls, nullptr, nullptr);
++        if (cs == kInvalidSock) {
++#ifndef _WIN32
++            if (errno == EINTR) continue;
++#endif
++            err = "TCP accept failed: " + sock_err_str(last_sock_err());
++            return false;
++        }
++        conn_out.adopt_fd(from_raw(cs), io_timeout_ms);
++        return true;
++    }
++}
++
++} // namespace maya::tcp
+diff --git a/maya-core/src/exec/tcp_stage_transport.h b/maya-core/src/exec/tcp_stage_transport.h
+new file mode 100644
+index 0000000..7151d60
+--- /dev/null
++++ b/maya-core/src/exec/tcp_stage_transport.h
+@@ -0,0 +1,235 @@
++// SPDX-License-Identifier: Apache-2.0
++// TCP cross-host pipeline stage transport for MayaEngine v2.0.0 (MVP Phase 1).
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace maya::tcp {
++
++constexpr uint32_t kFrameMagic = 0x4D415941u; // "MAYA"
++constexpr uint16_t kProtoVersion = 1;
++constexpr uint32_t kMaxPayloadBytes = 512u * 1024u * 1024u; // 512 MiB sanity cap
++constexpr uint32_t kDefaultTimeoutMs = 30000u;
++
++enum class Opcode : uint16_t {
++    CMD_HELLO           = 1,
++    CMD_HELLO_ACK       = 2,
++    CMD_STEP            = 3,
++    CMD_STEP_RESP       = 4,
++    CMD_KV_OP           = 5,
++    CMD_KV_OP_ACK       = 6,
++    CMD_RESET           = 7,
++    CMD_RESET_ACK       = 8,
++    CMD_RP_TAKE         = 9,
++    CMD_RP_TAKE_ACK     = 10,
++    CMD_RP_RESTORE      = 11,
++    CMD_RP_RESTORE_ACK  = 12,
++    CMD_RP_FREE         = 13,
++    CMD_RP_FREE_ACK     = 14,
++    CMD_WINDOW_KEEP     = 15,
++    CMD_WINDOW_KEEP_ACK = 16,
++    CMD_DRAFT_MTP       = 17,
++    CMD_DRAFT_MTP_RESP  = 18,
++    CMD_ERROR           = 99,
++};
++
++enum class TlvType : uint16_t {
++    TLV_HIDDEN_FP32   = 1, // MVP core: stage_stream_ptr raw FP32 activations
++    TLV_DS4_PRE       = 2, // Phase 2 reserved
++    TLV_DS4_CAND      = 3, // Phase 2 reserved
++    TLV_DS4_TOPK      = 4, // Phase 2 reserved
++    TLV_YOCO_KV_SLICE = 5, // Phase 2 reserved
++    TLV_LOGITS_FP32   = 6, // Returned by Back only when FLAG_WANT_LOGITS is set
++    TLV_TOKEN_HISTORY = 7, // uint32_t[] token history synced Front -> Back for penalties
++    TLV_ARGMAX_IDS    = 8, // int32_t[T] greedy argmax ids for FLAG_ALL_LOGITS | FLAG_WANT_ARGMAX
++    TLV_MTP_DRAFT     = 9, // MtpDraftWire piggybacked from Back -> Front (0 extra RTT)
++};
++
++enum StepFlags : uint32_t {
++    FLAG_WANT_ARGMAX   = 1u << 0, // Greedy decode (GPU argmax)
++    FLAG_WANT_LOGITS   = 1u << 1, // Return full FP32 logits (--dump-logits / logprobs / logit_bias fallback)
++    FLAG_DO_SAMPLE     = 1u << 2, // Run non-greedy sampler on Back, return only 4B token_id
++    FLAG_RESET_SAMPLER  = 1u << 3, // Reset Back sampler RNG & state with StepMeta.sampler.rng_seed
++    FLAG_ALL_LOGITS     = 1u << 4, // Verify step: return logits or argmax for all T rows
++    FLAG_RECORD_WINDOW  = 1u << 5, // Snapshot pre-window KDA/KV state for MTP verification rollback
++    FLAG_WANT_MTP_DRAFT = 1u << 6, // Piggyback Back blk.45 MTP draft in TLV_MTP_DRAFT
++};
++
++enum class KvOpType : uint32_t {
++    KV_CLEAR = 1, // Clear full KV cache & sampler history
++    KV_TRIM  = 2, // Trim KV cache & sampler history to new_len
++};
++
++#pragma pack(push, 1)
++struct TcpFrameHeader {
++    uint32_t magic;       // kFrameMagic
++    uint16_t version;     // kProtoVersion
++    uint16_t opcode;      // Opcode
++    uint32_t seq_no;      // Monotonic sequence number
++    uint32_t payload_len; // Bytes following header (<= kMaxPayloadBytes)
++};
++
++struct HelloPayload {
++    char     model_id[64];    // e.g. "qwen4moe", "nemochonk"
++    uint32_t n_layers;        // Total model layers
++    uint32_t n_vocab;         // Vocabulary size
++    uint32_t stage_begin;     // Local stage start layer (inclusive)
++    uint32_t stage_end;       // Local stage end layer (exclusive)
++    uint32_t bytes_per_token; // stage_stream_ptr bytes per token (FP32 * stream_width)
++    uint32_t repeatable_mode; // 1 = --repeatable enabled (must match both sides)
++    uint32_t has_mtp;         // 1 = Back holds built-in MTP block (e.g. glm53 blk.45)
++    uint32_t verify_window;   // Max verification window size advertised by Back
++};
++
++struct SamplerParamsWire {
++    uint64_t rng_seed;
++    float    temperature;
++    float    top_p;
++    int32_t  top_k;
++    float    min_p;
++    float    repeat_penalty;
++    int32_t  repeat_last_n;
++    float    frequency_penalty;
++    float    presence_penalty;
++};
++
++struct StepMeta {
++    uint32_t          pos0;      // Starting KV position for this step
++    uint32_t          count;     // T: prefill chunk length or decode=1
++    uint32_t          flags;     // StepFlags bitmask
++    uint32_t          tlv_count; // Number of TLV blocks following StepMeta
++    SamplerParamsWire sampler;   // Active when FLAG_DO_SAMPLE is set
++};
++
++struct TlvHeader {
++    uint16_t type;     // TlvType
++    uint16_t reserved; // 0
++    uint32_t byte_len; // Raw byte length following TlvHeader
++};
++
++struct StepRespHeader {
++    int32_t  status;    // 0 = OK, non-zero = error code
++    uint32_t token_id;  // Selected token (argmax or sampled)
++    uint32_t tlv_count; // 0 normally; 1 (TLV_LOGITS_FP32) when FLAG_WANT_LOGITS
++    uint32_t reserved;
++};
++
++struct KvOpPayload {
++    uint32_t op;      // KvOpType
++    uint32_t new_len; // Target length for KV_TRIM (0 for KV_CLEAR)
++};
++
++struct RpPayload {
++    int32_t rp_id;
++    int64_t pos;
++};
++
++struct WindowKeepPayload {
++    uint32_t keep_len;
++    int32_t  draft_last_token; // >= 0: piggyback MTP draft for this token in ACK
++    int32_t  draft_n_max;
++    float    draft_p_min;
++};
++
++struct DraftMtpReq {
++    uint32_t last_token;
++    int32_t  n_max;
++    float    p_min;
++};
++
++struct MtpDraftWire {
++    int32_t  last_token;
++    uint32_t n_draft;
++    int32_t  ids[8];
++    float    probs[8];
++};
++#pragma pack(pop)
++
++static_assert(sizeof(TcpFrameHeader) == 16, "TcpFrameHeader wire size");
++static_assert(sizeof(StepRespHeader) == 16, "StepRespHeader wire size");
++static_assert(sizeof(TlvHeader) == 8, "TlvHeader wire size");
++static_assert(sizeof(KvOpPayload) == 8, "KvOpPayload wire size");
++
++// Configuration shared between CLI, native q4_dev_backend, and module_backend.
++struct TcpStageConfig {
++    bool        enabled      = false;
++    bool        is_front     = false; // true = --tcp-peer, false = --tcp-listen
++    std::string endpoint;             // host:port
++    int32_t     stage_begin  = -1;    // lo in [lo, hi)
++    int32_t     stage_end    = -1;    // hi in [lo, hi)
++    uint32_t    timeout_ms   = kDefaultTimeoutMs;
++};
++
++// Parse helpers (return false and populate err on failure).
++bool parse_stage_range(const std::string & spec, int32_t & lo_out, int32_t & hi_out, std::string & err);
++bool parse_host_port(const std::string & spec, std::string & host_out, uint16_t & port_out, std::string & err);
++bool tcp_debug_enabled();
++
++// TLV helpers
++void append_tlv(std::vector<uint8_t> & buf, TlvType type, const void * data, uint32_t byte_len);
++
++struct TlvView {
++    TlvType         type     = TlvType::TLV_HIDDEN_FP32;
++    const uint8_t * data     = nullptr;
++    uint32_t        byte_len = 0;
++};
++
++bool parse_tlvs(const uint8_t * base, size_t len, uint32_t expected_count,
++                std::vector<TlvView> & out, std::string & err);
++const TlvView * find_tlv(const std::vector<TlvView> & tlvs, TlvType type);
++
++// Cross-platform blocking TCP socket with poll-based timeouts, TCP_NODELAY, and 4 MiB buffers.
++class TcpConnection {
++  public:
++    TcpConnection() = default;
++    ~TcpConnection();
++    TcpConnection(const TcpConnection &) = delete;
++    TcpConnection & operator=(const TcpConnection &) = delete;
++    TcpConnection(TcpConnection && other) noexcept;
++    TcpConnection & operator=(TcpConnection && other) noexcept;
++
++    bool connect(const std::string & host, uint16_t port, uint32_t timeout_ms, std::string & err);
++    void adopt_fd(intptr_t fd, uint32_t timeout_ms);
++    void close() noexcept;
++    bool is_open() const noexcept;
++
++    void set_timeout_ms(uint32_t timeout_ms) noexcept { timeout_ms_ = timeout_ms; }
++    uint32_t timeout_ms() const noexcept { return timeout_ms_; }
++
++    bool send_all(const void * data, size_t len, std::string & err);
++    bool recv_all(void * data, size_t len, std::string & err);
++
++    bool send_frame(Opcode op, uint32_t seq_no, const void * payload, uint32_t payload_len, std::string & err);
++    bool recv_frame(TcpFrameHeader & hdr_out, std::vector<uint8_t> & payload_out, std::string & err);
++
++    // Convenience: send CMD_ERROR with UTF-8 message.
++    void send_error_best_effort(uint32_t seq_no, const std::string & msg) noexcept;
++
++    uint32_t next_seq() noexcept { return ++seq_no_; }
++
++  private:
++    intptr_t fd_         = -1;
++    uint32_t timeout_ms_ = kDefaultTimeoutMs;
++    uint32_t seq_no_     = 0;
++};
++
++class TcpListener {
++  public:
++    TcpListener() = default;
++    ~TcpListener();
++    TcpListener(const TcpListener &) = delete;
++    TcpListener & operator=(const TcpListener &) = delete;
++
++    bool bind_and_listen(const std::string & host, uint16_t port, std::string & err);
++    bool accept_one(TcpConnection & conn_out, uint32_t io_timeout_ms, std::string & err);
++    void close() noexcept;
++    bool is_open() const noexcept;
++
++  private:
++    intptr_t listen_fd_ = -1;
++};
++
++} // namespace maya::tcp
+diff --git a/maya_app/registry.py b/maya_app/registry.py
+index a480c80..62b3782 100644
+--- a/maya_app/registry.py
++++ b/maya_app/registry.py
+@@ -2451,7 +2451,7 @@ def validate_model_variant(
+                     f"Use v1.2.48 ({V1248_RELEASE_URL}). Your files remain intact."
+                 ),
+             )
+-        if n_layers is not None and n_layers != 45:
++        if n_layers is not None and n_layers not in (45, 46):
+             raise OutOfScopeModelError(
+                 "glm53-744b",
+                 reason=f"GLM-5.3 variant has {n_layers} layers; v2.0.0 requires GLM-5.3-Flash (45 layers, 288 experts).",
+@@ -2461,7 +2461,7 @@ def validate_model_variant(
+                 "glm53-744b",
+                 reason=f"GLM-5.3 variant has {n_exp} experts; v2.0.0 requires GLM-5.3-Flash (45 layers, 288 experts).",
+             )
+-        if require_positive_evidence and (n_layers != 45 or n_exp != 288):
++        if require_positive_evidence and (n_layers not in (45, 46) or n_exp != 288):
+             raise RegistryError(
+                 "GLM-5.3-Flash requires positive geometry evidence (45 layers, 288 experts); "
+                 f"got layers={n_layers!r}, experts={n_exp!r}"
+diff --git a/maya_app/serve/http_server.py b/maya_app/serve/http_server.py
+index 2343446..58a54fc 100644
+--- a/maya_app/serve/http_server.py
++++ b/maya_app/serve/http_server.py
+@@ -1886,7 +1886,8 @@ class MayaRequestHandler(BaseHTTPRequestHandler):
+         raw_host = str(host_vals[0] or "").strip().lower()
+         if not raw_host:
+             return False
+-        return raw_host in self._allowed_hosts()
++        extra = {h.strip().lower() for h in __import__("os").environ.get("MAYA_EXTRA_ALLOWED_HOSTS", "").split(",") if h.strip()}
++        return raw_host in self._allowed_hosts() or raw_host in extra
+ 
+     def _has_sec_fetch_header(self) -> bool:
+         """Return True if ANY non-empty ``Sec-Fetch-*`` browser fetch header is present (P0-2)."""
+@@ -2129,6 +2130,9 @@ class MayaRequestHandler(BaseHTTPRequestHandler):
+ 
+     def _safe_engine_error_message(self, exc: BaseException) -> str:
+         """Map engine errors to fixed allowlisted capacity/availability messages (ZERO raw exception/path/secret leaks, P1-06)."""
++        import sys, traceback
++        print(f"[maya_app engine_error] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
++        traceback.print_exc(file=sys.stderr)
+         raw = str(exc).lower()
+         if "vram headroom" in raw:
+             return "out of VRAM headroom during KV cache growth; reduce --max-context or --parallel"
