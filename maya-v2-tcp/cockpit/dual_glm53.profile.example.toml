@@ -1,0 +1,24 @@
+# Reusable dual-PC GLM-5.3-Flash profile snippet for legacy Cockpit / Cluster-Menu.cmd
+# Replace <BACK_HOST>, <FRONT_HOST>, <BACK_IP>, and script/model paths for your cluster.
+
+[profiles.dual_glm53]
+desc = "DUAL Front(0:30) + Back(30:46) GLM-5.3-Flash Maya-S24 (MayaEngine v2.0.0-tcp-phase2.5 · 32K · DMA=2 · MTP D=1)"
+kill_sessions_front = ["ai-head", "llm", "basalt", "mistral5", "maya", "glm53"]
+kill_sessions_back = ["ai-worker", "rpc", "glm53-back"]
+
+[[profiles.dual_glm53.steps]]
+host = "<BACK_HOST>"
+session = "glm53-back"
+cmd = "MAYA_TCP_LISTEN=<BACK_IP>:19090 MAYA_STAGE_RANGE=30:46 /path/to/maya-v2-tcp/scripts/run_back.sh"
+wait_port = 19090
+
+[[profiles.dual_glm53.steps]]
+host = "<FRONT_HOST>"
+session = "glm53"
+cmd = "MAYA_TCP_PEER=<BACK_IP>:19090 MAYA_STAGE_RANGE=0:30 /path/to/maya-v2-tcp/scripts/run_front_serve.sh"
+wait_port = 8080
+
+[[profiles.dual_glm53.tunnels]]
+host = "<FRONT_HOST>"
+remote = 8080
+local = 18080
