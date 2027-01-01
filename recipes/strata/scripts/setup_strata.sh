@@ -25,8 +25,8 @@ esac
 HEAD_COMMIT="$(git -C "$STRATA_HOME" rev-parse HEAD)"
 [ "$HEAD_COMMIT" = "$COMMIT" ] || die "$STRATA_HOME is at $HEAD_COMMIT, not $TAG ($COMMIT); use a new STRATA_HOME"
 
-args=(--family "$STRATA_FAMILY" --model "$STRATA_MODEL" --context "${ST_CONTEXT:-131072}" --yes --no-start)
-if [ "${ST_VISION:-off}" = on ]; then args+=(--vision yes); else args+=(--vision no); fi
+args=(--family "$STRATA_FAMILY" --model "$STRATA_MODEL" --context "${ST_CONTEXT:-${STRATA_CONTEXT:-131072}}" --yes --no-start)
+if [ "${ST_VISION:-${STRATA_VISION:-off}}" = on ]; then args+=(--vision yes); else args+=(--vision no); fi
 [ -z "${STRATA_KV:-}" ] || args+=(--kv "$STRATA_KV")
 [ "${STRATA_DRAFTER:-}" != dflash2 ] || args+=(--drafter dflash2)
 

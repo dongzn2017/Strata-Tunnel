@@ -3,7 +3,12 @@ port_wait_timeout_s = 240
 vram_safe_mib = 500
 
 # Two PCs, two endpoints, at most two agents: a primary on the front PC and a sub-agent on the back PC.
-# Usually written for you by agent/plan.py --write-profile. Fill every <...>.
+# Usually written for you by agent/plan.py --write-profile (add --lan for option B). Fill every <...>.
+#
+# Network (PROFILE_SPEC.md):
+#   Option A, active below: both servers stay on loopback; an SSH tunnel brings the sub-agent over.
+#   Option B, LAN direct: uncomment BIND_HOST and API_KEY_FILE in both env tables, use the commented
+#   base_url lines instead of the loopback ones, and delete [[profiles.dual_agent.tunnels]].
 [profiles.dual_agent]
 desc = "Mistral 5 Nano on Basalt (primary) + Qwen4-35B-A3B on PolyStrata (sub-agent)"
 mode = "dual-agent"
@@ -22,6 +27,8 @@ ST_REPO = "<REPO>"
 BASALT_HOME = "<FRONT_HOME>/strata-deploy/basalt-v0.12.0"
 MODEL_PATH = "<FRONT_HOME>/strata-deploy/models/Mistral-5-Nano-Basalt/Mistral-5-Nano-Preview-MXFP4.basalt"
 BASALT_VRAM_RESERVE_MIB = "512"
+# BIND_HOST = "0.0.0.0"
+# API_KEY_FILE = "<FRONT_HOME>/.config/strata-tunnel/api.key"
 
 [[profiles.dual_agent.steps]]
 host = "<BACK_NODE_HOST>"
@@ -37,11 +44,14 @@ STRATA_FAMILY = "qwen4"
 STRATA_MODEL = "UD-Q4_K_XL"
 STRATA_KV = "q8_0"
 STRATA_VRAM_RESERVE_MIB = "768"
+# BIND_HOST = "0.0.0.0"
+# API_KEY_FILE = "<BACK_HOME>/.config/strata-tunnel/api.key"
 
 [[profiles.dual_agent.endpoints]]
 role = "primary"
 model_id = "mistral-5-nano"
 base_url = "http://127.0.0.1:8080"
+# base_url = "http://<FRONT_NODE_IP>:8080"
 context = 131072
 output = 16384
 vision = false
@@ -51,12 +61,13 @@ thinking_budget = 4096
 role = "subagent"
 model_id = "qwen4-35b-a3b"
 base_url = "http://127.0.0.1:8081"
+# base_url = "http://<BACK_NODE_IP>:8081"
 context = 131072
 output = 16384
 vision = false
 thinking_budget = 4096
 
-# The sub-agent listens on the back PC's loopback; bring its port to the front PC with:
+# Option A only. The sub-agent listens on the back PC's loopback; from the front PC:
 #   ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 <BACK_NODE_HOST>
 [[profiles.dual_agent.tunnels]]
 host = "<BACK_NODE_HOST>"

@@ -41,19 +41,19 @@
     },
     "mayaengine": {
       "name": "MayaEngine",
-      "version": "v2.0.0",
-      "commit": "472f6512d9a12b147b810a45279159ec74799c27",
+      "version": "v2.0.3",
+      "commit": "326a3eab2029a46bf57504e7dc8d19488a28eed9",
       "repo": "https://github.com/mw00/MayaEngine",
-      "recipe": "recipes/maya-v2.0.0-single",
+      "recipe": "recipes/maya-v2.0.3-single",
       "asset": {
-        "url": "https://github.com/mw00/MayaEngine/releases/download/v2.0.0/maya-engine-2.0.0-linux-x86_64.sh",
-        "sha256": "d58c409c203f54a8b0b8e515be398fae0afb59498f053fe533e3002641665735"
+        "url": "https://github.com/mw00/MayaEngine/releases/download/v2.0.3/maya-engine-2.0.3-linux-x86_64.sh",
+        "sha256": "e42029c02754fa82a738437ec855a00d41eb00172d61a9b5b790fceb2dee8d33"
       },
       "signature": {
-        "url": "https://github.com/mw00/MayaEngine/releases/download/v2.0.0/maya-engine-2.0.0-linux-x86_64.sh.sig",
-        "sha256": "f68527f6d5d4999b82df88d48483f7ed01601ceb61c26799d6ae3ae0cd093fdd"
+        "url": "https://github.com/mw00/MayaEngine/releases/download/v2.0.3/maya-engine-2.0.3-linux-x86_64.sh.sig",
+        "sha256": "ce604120e3d08ad65eae469d79b69cbc1cb8be086cc94879ef3146abbb97a9ba"
       },
-      "requires": {"compute_cap_min": "7.0"}
+      "requires": {"compute_cap_min": "7.0", "glibc": "2.38"}
     },
     "maya-ds4": {
       "name": "Project Maya",
@@ -76,6 +76,7 @@
       "model_id": "qwen4-35b-a3b",
       "topology": "single",
       "priority": 100,
+      "tested": "maintainer",
       "needs": {"vram_gb": 11, "ram_gb": 32},
       "context": [[20, 262144], [0, 131072]],
       "disk_gb": 35,
@@ -86,7 +87,7 @@
         {"node": "head", "session": "basalt", "script": "recipes/basalt/scripts/run_basalt.sh", "wait_port": 8080,
          "env": {"BASALT_HOME": "{deploy}/basalt-v0.12.0", "MODEL_PATH": "{deploy}/models/Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt", "BASALT_KV": "nvfp4", "BASALT_PLE_IO": "direct", "BASALT_VRAM_RESERVE_MIB": "544"}}
       ],
-      "notes": ["TODO(verify-on-host): v0.12.0 not run. This project ran the pack at 256K, kv nvfp4 on a 12 GB Blackwell card with v0.10.0; 12 GB cards start at 128K."]
+      "notes": []
     },
     {
       "id": "basalt-mistral5",
@@ -95,6 +96,7 @@
       "model_id": "mistral-5-nano",
       "topology": "single",
       "priority": 90,
+      "tested": "maintainer",
       "needs": {"vram_gb": 11, "ram_gb": 64},
       "context": [[20, 262144], [0, 131072]],
       "disk_gb": 60,
@@ -105,7 +107,27 @@
         {"node": "head", "session": "basalt", "script": "recipes/basalt/scripts/run_basalt.sh", "wait_port": 8080,
          "env": {"BASALT_HOME": "{deploy}/basalt-v0.12.0", "MODEL_PATH": "{deploy}/models/Mistral-5-Nano-Basalt/Mistral-5-Nano-Preview-MXFP4.basalt", "BASALT_VRAM_RESERVE_MIB": "512"}}
       ],
-      "notes": ["TODO(verify-on-host): not run on real hardware (context, VRAM reserve, RAM need)."]
+      "notes": []
+    },
+    {
+      "id": "basalt-hy41-stq",
+      "engine": "basalt",
+      "model": "Hy4.1-Flash (STQ 3.0 bpw)",
+      "model_id": "hy4.1-flash",
+      "topology": "single",
+      "priority": 62,
+      "tested": "maintainer",
+      "needs": {"vram_gb": 11, "ram_gb": 64, "max_ram_gb": 96},
+      "context": [[0, 131072]],
+      "disk_gb": 135,
+      "weights": [
+        {"repo": "florian862-art/Hy4.1-flash-STQ-Basalt", "revision": "d409117f593da2277774e1ef967607dfaeb9d7da", "path": "Hy4.1-Flash-STQ-3.000bpw-exp.basalt", "size": 131289230417, "sha256": "3b4586ab65f61f8952434ae34e5720f5a1eae97e5207e3a3f81298081285bf10"}
+      ],
+      "steps": [
+        {"node": "head", "session": "basalt", "script": "recipes/basalt/scripts/run_basalt.sh", "wait_port": 8080,
+         "env": {"BASALT_HOME": "{deploy}/basalt-v0.12.0", "MODEL_PATH": "{deploy}/models/Hy4.1-flash-STQ-Basalt/Hy4.1-Flash-STQ-3.000bpw-exp.basalt", "BASALT_PLE_IO": "direct", "BASALT_VRAM_RESERVE_MIB": "512"}}
+      ],
+      "notes": ["Community pack, marked experimental by its author; upstream lists it for 64-96 GB RAM."]
     },
     {
       "id": "basalt-hy41",
@@ -114,6 +136,7 @@
       "model_id": "hy4.1-flash",
       "topology": "single",
       "priority": 60,
+      "tested": "none",
       "needs": {"vram_gb": 11, "ram_gb": 96},
       "context": [[0, 131072]],
       "disk_gb": 160,
@@ -124,7 +147,7 @@
         {"node": "head", "session": "basalt", "script": "recipes/basalt/scripts/run_basalt.sh", "wait_port": 8080,
          "env": {"BASALT_HOME": "{deploy}/basalt-v0.12.0", "MODEL_PATH": "{deploy}/models/Hy4.1-flash-Basalt/Hy4.1-flash-NVFP4.basalt", "BASALT_PLE_IO": "direct", "BASALT_VRAM_RESERVE_MIB": "512"}}
       ],
-      "notes": ["TODO(verify-on-host): not run. NVFP4 loads about 85 GiB; the community STQ 3.0 bpw pack targets 64-96 GB RAM (experimental, not in this catalog)."]
+      "notes": ["NVFP4 loads about 85 GiB."]
     },
     {
       "id": "polystrata-qwen4",
@@ -133,6 +156,7 @@
       "model_id": "qwen4-35b-a3b",
       "topology": "single",
       "priority": 80,
+      "tested": "history",
       "needs": {"vram_gb": 11, "ram_gb": 32},
       "context": [[20, 262144], [0, 131072]],
       "disk_gb": 40,
@@ -150,6 +174,7 @@
       "model_id": "qwen4-35b-a3b",
       "topology": "single",
       "priority": 55,
+      "tested": "none",
       "needs": {"vram_gb": 11, "ram_gb": 16, "max_ram_gb": 32},
       "context": [[0, 65536]],
       "disk_gb": 35,
@@ -158,7 +183,7 @@
         {"node": "head", "session": "qwen4", "script": "recipes/strata/scripts/run_strata.sh", "wait_port": 8080,
          "env": {"STRATA_HOME": "{deploy}/PolyStrata-v0.2.20-poly.14", "STRATA_FAMILY": "qwen4", "STRATA_MODEL": "UD-Q3_K_XL", "STRATA_KV": "q8_0", "STRATA_VRAM_RESERVE_MIB": "768"}}
       ],
-      "notes": ["TODO(verify-on-host): not run. Upstream suggests UD-Q3_K_XL or smaller for 16-24 GB RAM."]
+      "notes": ["Upstream suggests UD-Q3_K_XL or smaller for 16-24 GB RAM."]
     },
     {
       "id": "strata-mistral5-ultra",
@@ -167,6 +192,7 @@
       "model_id": "mistral-5-nano",
       "topology": "single",
       "priority": 76,
+      "tested": "none",
       "needs": {"vram_gb": 11, "ram_gb": 64},
       "context": [[0, 131072]],
       "disk_gb": 55,
@@ -175,7 +201,7 @@
         {"node": "head", "session": "mistral5", "script": "recipes/strata/scripts/run_strata.sh", "wait_port": 8080,
          "env": {"STRATA_HOME": "{deploy}/Strata-v0.2.47", "STRATA_FAMILY": "nemochonk", "STRATA_MODEL": "Ultra"}}
       ],
-      "notes": ["TODO(verify-on-host): not run on real hardware."]
+      "notes": []
     },
     {
       "id": "strata-mistral5-compact",
@@ -184,6 +210,7 @@
       "model_id": "mistral-5-nano",
       "topology": "single",
       "priority": 70,
+      "tested": "none",
       "needs": {"vram_gb": 11, "ram_gb": 48, "max_ram_gb": 64},
       "context": [[0, 131072]],
       "disk_gb": 45,
@@ -192,7 +219,7 @@
         {"node": "head", "session": "mistral5", "script": "recipes/strata/scripts/run_strata.sh", "wait_port": 8080,
          "env": {"STRATA_HOME": "{deploy}/Strata-v0.2.47", "STRATA_FAMILY": "nemochonk", "STRATA_MODEL": "Compact"}}
       ],
-      "notes": ["TODO(verify-on-host): not run on real hardware."]
+      "notes": []
     },
     {
       "id": "strata-muse",
@@ -201,6 +228,7 @@
       "model_id": "muse-glimmer-1.5-30b",
       "topology": "single",
       "priority": 65,
+      "tested": "none",
       "needs": {"vram_gb": 11, "ram_gb": 32},
       "context": [[0, 131072]],
       "disk_gb": 25,
@@ -209,7 +237,7 @@
         {"node": "head", "session": "muse", "script": "recipes/strata/scripts/run_strata.sh", "wait_port": 8080,
          "env": {"STRATA_HOME": "{deploy}/Strata-v0.2.47", "STRATA_FAMILY": "glimmer", "STRATA_MODEL": "GSQ-RCO-IQ3_S"}}
       ],
-      "notes": ["TODO(verify-on-host): not run on real hardware."]
+      "notes": []
     },
     {
       "id": "maya2-nemochonk-s",
@@ -218,6 +246,7 @@
       "model_id": "nemochonk",
       "topology": "single",
       "priority": 50,
+      "tested": "none",
       "needs": {"vram_gb": 11, "ram_gb": 48},
       "context": [[20, 131072], [0, 65536]],
       "disk_gb": 40,
@@ -225,10 +254,10 @@
         {"repo": "peasantsmith/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF", "revision": "77b6990f864d6be50f7f81b60634a82dde1594b8", "path": "Maya-S/NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf", "size": 38628042176, "sha256": "72fc45471a23d6ff9d7304a3f76f75dcf0daf467035b008d39fb2adc474fdd86"}
       ],
       "steps": [
-        {"node": "head", "session": "maya", "script": "recipes/maya-v2.0.0-single/scripts/run_maya_serve.sh", "wait_port": 8080,
-         "env": {"MAYA_INSTALLER": "{deploy}/mayaengine-v2.0.0/maya-engine-2.0.0-linux-x86_64.sh", "MAYA_DATA_DIR": "{deploy}/maya-data-v2.0.0", "MAYA_BIN": "{home}/.local/bin/maya", "MODEL_PATH": "{deploy}/models/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF/Maya-S/NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf", "MAYA_KV": "q8", "MAYA_DRAFTING": "off"}}
+        {"node": "head", "session": "maya", "script": "recipes/maya-v2.0.3-single/scripts/run_maya_serve.sh", "wait_port": 8080,
+         "env": {"MAYA_INSTALLER": "{deploy}/mayaengine-v2.0.3/maya-engine-2.0.3-linux-x86_64.sh", "MAYA_DATA_DIR": "{deploy}/maya-data-v2.0.3", "MAYA_BIN": "{home}/.local/bin/maya", "MODEL_PATH": "{deploy}/models/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF/Maya-S/NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf", "MAYA_DRAFTING": "off"}}
       ],
-      "notes": ["TODO(verify-on-host): not run. max_tokens defaults to 256 and has no server flag: clients must send max_tokens."]
+      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more."]
     },
     {
       "id": "maya2-hy4-xs",
@@ -237,6 +266,7 @@
       "model_id": "hy4",
       "topology": "single",
       "priority": 40,
+      "tested": "none",
       "needs": {"vram_gb": 11, "ram_gb": 64},
       "context": [[0, 65536]],
       "disk_gb": 110,
@@ -245,10 +275,10 @@
         {"repo": "peasantsmith/Hy4.1-Flash-Maya-GGUF", "revision": "df77c58b2862a40437eb44c5d172c92ec2051ce7", "path": "Maya-XS/Hy4.1-Flash-Maya-XS-IQ2_XXS-00002-of-00002.gguf", "size": 63360616160, "sha256": "c05b98537a3753f2084b158a028435f0df41edf52452a21344790a17868def88"}
       ],
       "steps": [
-        {"node": "head", "session": "maya", "script": "recipes/maya-v2.0.0-single/scripts/run_maya_serve.sh", "wait_port": 8080,
-         "env": {"MAYA_INSTALLER": "{deploy}/mayaengine-v2.0.0/maya-engine-2.0.0-linux-x86_64.sh", "MAYA_DATA_DIR": "{deploy}/maya-data-v2.0.0", "MAYA_BIN": "{home}/.local/bin/maya", "MODEL_PATH": "{deploy}/models/Hy4.1-Flash-Maya-GGUF/Maya-XS/Hy4.1-Flash-Maya-XS-IQ2_XXS-00001-of-00002.gguf", "MAYA_KV": "q8", "MAYA_DRAFTING": "off"}}
+        {"node": "head", "session": "maya", "script": "recipes/maya-v2.0.3-single/scripts/run_maya_serve.sh", "wait_port": 8080,
+         "env": {"MAYA_INSTALLER": "{deploy}/mayaengine-v2.0.3/maya-engine-2.0.3-linux-x86_64.sh", "MAYA_DATA_DIR": "{deploy}/maya-data-v2.0.3", "MAYA_BIN": "{home}/.local/bin/maya", "MODEL_PATH": "{deploy}/models/Hy4.1-Flash-Maya-GGUF/Maya-XS/Hy4.1-Flash-Maya-XS-IQ2_XXS-00001-of-00002.gguf", "MAYA_DRAFTING": "off"}}
       ],
-      "notes": ["TODO(verify-on-host): not run. max_tokens defaults to 256 and has no server flag: clients must send max_tokens."]
+      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more."]
     },
     {
       "id": "maya-ds4-dual",
@@ -257,6 +287,7 @@
       "model_id": "ds4-1214-maya-xs",
       "topology": "dual",
       "priority": 100,
+      "tested": "history",
       "needs": {"vram_gb": 11, "ram_gb": 48, "peer_vram_gb": 11, "peer_ram_gb": 24},
       "context": [[0, 131072]],
       "disk_gb": 285,
@@ -267,7 +298,7 @@
         {"node": "head", "session": "ds4", "script": "recipes/maya-v1.2.48-ds4/scripts/run_ds4_front_serve.sh", "wait_port": 8080,
          "env": {"MAYA_ROOT": "{home}/maya-v1.2.48", "MODEL_DIR": "{home}/models/DeepSeek-V4.1-Flash-1214-Maya-XS", "CUDA_ARCH": "{cuda_arch}", "MAYA_SPLIT": "25", "MAYA_PART_PORT": "19090", "MAYA_BACK_IP": "<BACK_NODE_IP>", "MAYA_SSD_CACHE": "{ssd_cache}", "MAYA_DSPARK": "on"}}
       ],
-      "notes": ["Text only: with MAYA_MIXED_FRONT the engine answers 'pictures are not read with two GPUs'.", "TODO(verify-on-host): the cleaned-up scripts and the relaxed Python ranges need a fresh run."]
+      "notes": ["Text only: with MAYA_MIXED_FRONT the engine answers 'pictures are not read with two GPUs'.", "The launch scripts were rewritten after the recorded runs."]
     },
     {
       "id": "llamacpp-rpc-muse",
@@ -276,6 +307,7 @@
       "model_id": "muse-glimmer-1.5-30b",
       "topology": "dual",
       "priority": 60,
+      "tested": "none",
       "needs": {"vram_gb": 11, "ram_gb": 24, "peer_vram_gb": 11, "peer_ram_gb": 16},
       "context": [[0, 65536]],
       "disk_gb": 20,
@@ -291,33 +323,7 @@
         {"node": "head", "session": "muse", "script": "recipes/strata/rpc-llamacpp/scripts/run_llama_front.sh", "wait_port": 8080,
          "env": {"LLAMA_HOME": "{deploy}/llama.cpp-b13800", "LLAMA_RPC": "<BACK_NODE_IP>:50052", "MODEL_PATH": "{deploy}/models/Muse-Glimmer-1.5-30B-GGUF/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", "MMPROJ_PATH": "{deploy}/models/Muse-Glimmer-1.5-30B-GGUF/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf", "LLAMA_KV": "q8_0"}}
       ],
-      "notes": ["TODO(verify-on-host): the split, KV type and context have not been run with this model."]
-    },
-    {
-      "id": "llamacpp-rpc-venus",
-      "engine": "llamacpp-rpc",
-      "model": "Agent-Venus-125BA6B (IQ4_XS)",
-      "model_id": "agent-venus-125b",
-      "topology": "dual",
-      "priority": 45,
-      "needs": {"vram_gb": 11, "ram_gb": 96, "peer_vram_gb": 11, "peer_ram_gb": 16},
-      "context": [[0, 65536]],
-      "disk_gb": 110,
-      "weights": [
-        {"repo": "bartowski/Agent-Venus-125BA6B-GGUF", "revision": "454141ae19792783ccdeeb523892230b5ca51fc9", "path": "Agent-Venus-125BA6B-IQ4_XS/Agent-Venus-125BA6B-IQ4_XS-00001-of-00003.gguf", "size": 39855087520, "sha256": "a5072438d79c239ee12a8643e74aff96e5ddb39ed82f126734e151966438fc73"},
-        {"repo": "bartowski/Agent-Venus-125BA6B-GGUF", "revision": "454141ae19792783ccdeeb523892230b5ca51fc9", "path": "Agent-Venus-125BA6B-IQ4_XS/Agent-Venus-125BA6B-IQ4_XS-00002-of-00003.gguf", "size": 39999628864, "sha256": "2af3d90220cfa2d0160209e05b1084e51dcfaa008c2143ecf615faec32ac3482"},
-        {"repo": "bartowski/Agent-Venus-125BA6B-GGUF", "revision": "454141ae19792783ccdeeb523892230b5ca51fc9", "path": "Agent-Venus-125BA6B-IQ4_XS/Agent-Venus-125BA6B-IQ4_XS-00003-of-00003.gguf", "size": 21557847584, "sha256": "fcd4df1f455b09ec75849651c878f1847b229f2fac3ca822bd86e77ed6d3cd45"}
-      ],
-      "vision_weights": [
-        {"repo": "bartowski/Agent-Venus-125BA6B-GGUF", "revision": "454141ae19792783ccdeeb523892230b5ca51fc9", "path": "mmproj-Agent-Venus-125BA6B-bf16.gguf", "size": 907543360, "sha256": "9df50c2963a112904cd2b10ff857706352e6ee17f9943a86c4ad7c96bd34118c"}
-      ],
-      "steps": [
-        {"node": "peer", "session": "rpc", "script": "recipes/strata/rpc-llamacpp/scripts/run_rpc_back.sh", "wait_port": 50052,
-         "env": {"LLAMA_HOME": "{deploy}/llama.cpp-b13800", "RPC_BIND": "<BACK_NODE_IP>", "RPC_PORT": "50052"}},
-        {"node": "head", "session": "venus", "script": "recipes/strata/rpc-llamacpp/scripts/run_llama_front.sh", "wait_port": 8080,
-         "env": {"LLAMA_HOME": "{deploy}/llama.cpp-b13800", "LLAMA_RPC": "<BACK_NODE_IP>:50052", "MODEL_PATH": "{deploy}/models/Agent-Venus-125BA6B-GGUF/Agent-Venus-125BA6B-IQ4_XS/Agent-Venus-125BA6B-IQ4_XS-00001-of-00003.gguf", "MMPROJ_PATH": "{deploy}/models/Agent-Venus-125BA6B-GGUF/mmproj-Agent-Venus-125BA6B-bf16.gguf", "LLAMA_KV": "q8_0"}}
-      ],
-      "notes": ["TODO(verify-on-host): quantisation, RAM need, split and context have not been run."]
+      "notes": []
     }
   ]
 }

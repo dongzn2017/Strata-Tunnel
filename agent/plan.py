@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pick engine, model and topology from probe JSON and write the first profile.toml.
 
-  plan.py --probe .sidecar/front.json [--probe .sidecar/back.json] [--pick ID] [--write-profile profile.toml]
+  plan.py --probe .sidecar/front.json [--probe .sidecar/back.json] [--pick ID] [--lan] [--write-profile profile.toml]
 
 Nothing is downloaded or started.
 """
@@ -89,8 +89,9 @@ def service(catalog: dict, role: str, choice: dict, node_key: str, node: dict) -
     context = next(tokens for min_vram, tokens in choice["context"] if node["vram_gb"] >= min_vram)
     return {"role": role, "choice": choice["id"], "node": node_key, "engine": engine["name"],
             "version": engine["version"], "recipe": engine["recipe"], "model": choice["model"],
-            "model_id": choice["model_id"], "context": context, "output": catalog["floor"]["output"],
-            "thinking_budget": catalog["floor"]["thinking_budget"], "port": PORTS[role]}
+            "model_id": choice["model_id"], "tested": choice["tested"], "context": context,
+            "output": catalog["floor"]["output"], "thinking_budget": catalog["floor"]["thinking_budget"],
+            "port": PORTS[role]}
 
 
 def warnings_for(catalog: dict, services: list[dict], nodes: dict) -> list[str]:
@@ -107,6 +108,8 @@ def warnings_for(catalog: dict, services: list[dict], nodes: dict) -> list[str]:
                 out.append("use a link of 2.5 GbE or faster between the PCs (direct cable preferred)")
         if choice["engine"] == "maya-ds4" and any(node["oomd_active"] for node in used):
             out.append("systemd-oomd is active: the DS4 preflight and launchers refuse to run with it")
+        if choice["tested"] == "none":
+            out.append(f"{choice['id']} has not been run on real hardware: tell the user before relying on it")
         out += [note for note in choice["notes"] if note not in out]
     return list(dict.fromkeys(out))
 
@@ -176,13 +179,14 @@ def fill(template: str, node: dict, is_head: bool) -> str:
     return re.sub(r"\{(home|deploy|cuda_arch|ssd_cache)\}", lambda m: values[m.group(1)], template)
 
 
-def build_profile(plan: dict, nodes: dict, catalog: dict | None = None) -> dict:
+def build_profile(plan: dict, nodes: dict, catalog: dict | None = None, lan: bool = False) -> dict:
     catalog = catalog or load_catalog()
     choices = {c["id"]: c for c in catalog["choices"]}
     steps, endpoints, tunnels = [], [], []
     sessions = {"head": [], "peer": []}
     # Two probes taken without --name cannot tell which host the back PC is.
     unnamed = nodes["peer"] is not None and nodes["head"]["name"] == nodes["peer"]["name"] == "local"
+    addresses = {"head": "<FRONT_NODE_IP>" if nodes["peer"] else "<NODE_IP>", "peer": "<BACK_NODE_IP>"}
     for svc in plan["services"]:
         for step in choices[svc["choice"]]["steps"]:
             # A one-PC recipe placed on the peer (the sub-agent) runs there.
@@ -192,13 +196,17 @@ def build_profile(plan: dict, nodes: dict, catalog: dict | None = None) -> dict:
             port = svc["port"] if step["wait_port"] == PORTS["primary"] else step["wait_port"]
             host = "<BACK_NODE_HOST>" if unnamed and where == "peer" else node["name"]
             env = {"ST_REPO": node["repo"], **{k: fill(v, node, where == "head") for k, v in step["env"].items()}}
+            if lan and step["wait_port"] == PORTS["primary"]:   # HTTP steps only; part and RPC ports stay as they are
+                env["BIND_HOST"] = "0.0.0.0"
+                env["API_KEY_FILE"] = node["home"] + "/.config/strata-tunnel/api.key"
             steps.append({"host": host, "session": session, "role": svc["role"],
                           "cmd": f'exec "$ST_REPO/{step["script"]}"', "wait_port": port, "env": env})
             sessions[where].append(session)
+        address = addresses[svc["node"]] if lan else "127.0.0.1"
         endpoints.append({"role": svc["role"], "model_id": svc["model_id"],
-                          "base_url": f"http://127.0.0.1:{svc['port']}", "context": svc["context"],
+                          "base_url": f"http://{address}:{svc['port']}", "context": svc["context"],
                           "output": svc["output"], "vision": False, "thinking_budget": svc["thinking_budget"]})
-        if svc["node"] == "peer":
+        if svc["node"] == "peer" and not lan:
             tunnels.append({"host": steps[-1]["host"], "remote": svc["port"], "local": svc["port"]})
     profile = {"desc": ", ".join(f"{s['model']} on {s['engine']} {s['version']} ({s['role']})" for s in plan["services"]),
                "mode": plan["mode"], "kill_sessions_front": sessions["head"], "kill_sessions_back": sessions["peer"],
@@ -214,6 +222,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--probe", action="append", required=True, help="probe.py output; give two files for two PCs")
     parser.add_argument("--pick", default="", help="plan id to write (default: the first)")
+    parser.add_argument("--lan", action="store_true",
+                        help="write the profile for direct LAN access (BIND_HOST and a key file), not loopback")
     parser.add_argument("--write-profile", default="", help="write the initial profile.toml here")
     parser.add_argument("--force", action="store_true", help="replace an existing profile (loses your tuning)")
     args = parser.parse_args()
@@ -229,10 +239,12 @@ def main() -> int:
         target = pathlib.Path(args.write_profile)
         if target.exists() and not args.force:
             sys.exit(f"{target} exists: edit it, or pass --force to replace it")
-        data = build_profile(plan, facts, catalog)
+        data = build_profile(plan, facts, catalog, lan=args.lan)
         target.write_text(profiles.dumps(data), encoding="utf-8")
         result["profile"] = {"path": str(target), "plan": plan["id"],
                              "to_fill": sorted(set(profiles.PLACEHOLDER.findall(profiles.dumps(data))))}
+        if args.lan:
+            result["profile"]["lan"] = "create API_KEY_FILE on each serving PC; allow the port only from your clients"
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["plans"] else 1
 

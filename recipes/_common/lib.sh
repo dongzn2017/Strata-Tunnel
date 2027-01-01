@@ -6,7 +6,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 need_env() {
   local name
   for name in "$@"; do
-    [ -n "${!name:-}" ] || die "set $name (the step env in profile.toml)"
+    [ -n "${!name:-}" ] || die "set $name (the step env in profile.toml, or config.env)"
   done
 }
 
@@ -32,6 +32,14 @@ reject_bind_args() {
       --ho*|--port*|--api*) die "set the address, port and key in the profile env, not as $arg" ;;
     esac
   done
+}
+
+# A key may come from a private file (API_KEY_FILE), so it never sits in profile.toml or the argv.
+load_key() {
+  local var="$1"
+  [ -z "${!var:-}" ] && [ -n "${API_KEY_FILE:-}" ] || return 0
+  [ -r "$API_KEY_FILE" ] || die "cannot read API_KEY_FILE"
+  printf -v "$var" '%s' "$(head -n1 "$API_KEY_FILE" | tr -d '\r')"
 }
 
 # require_strong_key VAR HOST: servers may split the list on commas, so every part has to be long enough.

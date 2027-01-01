@@ -169,6 +169,19 @@ def compare(endpoint: dict, entries: list[dict]) -> list[tuple[str, str, object]
             ("vision", status(None if modalities is None else "image" in modalities, endpoint["vision"]), modalities)]
 
 
+def api_key(profile: dict, role: str) -> str:
+    """A key from the shell, else from API_KEY_FILE (the shell's, or this endpoint's step)."""
+    key = next((os.environ[v] for v in KEY_VARS if os.environ.get(v)), "")
+    if not key:
+        paths = [os.environ.get("API_KEY_FILE")]
+        paths += [s.get("env", {}).get("API_KEY_FILE") for s in profile["steps"] if s["role"] == role]
+        for path in filter(None, paths):
+            if pathlib.Path(path).is_file():
+                key = (pathlib.Path(path).read_text(encoding="utf-8").splitlines() or [""])[0]
+                break
+    return key.strip().split(",")[0]
+
+
 def listed_models(base_url: str, key: str) -> list[dict]:
     request = urllib.request.Request(base_url.rstrip("/") + "/v1/models")
     if key:
@@ -204,11 +217,10 @@ def main() -> int:
         return 0
     profile = profiles[name]
     if args.action == "verify":
-        key = next((os.environ[v].split(",")[0] for v in KEY_VARS if os.environ.get(v)), "")
         failed = False
         for endpoint in profile["endpoints"]:
             try:
-                rows = compare(endpoint, listed_models(endpoint["base_url"], key))
+                rows = compare(endpoint, listed_models(endpoint["base_url"], api_key(profile, endpoint["role"])))
             except (OSError, ValueError, KeyError, TypeError) as error:
                 print(f"{endpoint['role']}: NOT READY: {error}")
                 failed = True

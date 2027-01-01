@@ -36,7 +36,7 @@ PRIVATE = {
     "token or key": r"\b(?:hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,})|-----BEGIN [A-Z ]*PRIVATE KEY",
 }
 # Variables a launcher reads; cleared so the machine running the tests cannot change the result.
-OURS = re.compile(r"^(ST_|MAYA_|STRATA_|BASALT_|LLAMA_|RPC_|DS4_|MODEL_|MMPROJ_|CUDA_ARCH|PYTHON_BIN)")
+OURS = re.compile(r"^(ST_|MAYA_|STRATA_|BASALT_|LLAMA_|RPC_|DS4_|MODEL_|MMPROJ_|CUDA_ARCH|PYTHON_BIN|BIND_HOST|API_KEY_FILE)")
 
 
 def repo_files() -> list[pathlib.Path]:
@@ -90,10 +90,10 @@ def ids(result: dict) -> list[str]:
     return [p["id"] for p in result["plans"]]
 
 
-def built(probes: list[dict], plan_id: str) -> dict:
+def built(probes: list[dict], plan_id: str, lan: bool = False) -> dict:
     result = plan.recommend(probes)
     chosen = next(p for p in result["plans"] if p["id"] == plan_id)
-    return plan.build_profile(chosen, result["_facts"])
+    return plan.build_profile(chosen, result["_facts"], lan=lan)
 
 
 def only_profile(data: dict) -> dict:
@@ -166,16 +166,22 @@ class TestRelease(unittest.TestCase):
             code = code_of(path)
             self.assertRegex(code, r"(?m)^exec ", path.name)
             if "--host " in code:
-                self.assertRegex(code, r"(?:MAYA_HTTP_HOST|ST_HOST):-127\.0\.0\.1", path.name)
-                self.assertRegex(code, r'require_strong_key|without MAYA_API_KEY|ST_API_KEY_FILE|is_loopback "\$HOST" \|\| die',
-                                 path.name)
+                self.assertRegex(code, r"(?:MAYA_HTTP_HOST|BIND_HOST):-127\.0\.0\.1", path.name)
+                self.assertRegex(code, r"require_strong_key|without MAYA_API_KEY", path.name)
         for path in repo_files():
             if path.suffix in (".toml", ".env", ".md"):
                 self.assertNotRegex(path.read_text(encoding="utf-8"),
-                                    r"(MAYA_HTTP_HOST|ST_HOST)\s*=\s*[\"']?0\.0\.0\.0", path.name)
+                                    r"MAYA_HTTP_HOST\s*=\s*[\"']?0\.0\.0\.0", path.name)
+            if path.suffix == ".env":
+                self.assertNotRegex(code_of(path), r"(?m)^\s*(export\s+)?(BIND_HOST|RPC_BIND)=[\"']?0\.0\.0\.0", path.name)
+            if path.suffix == ".toml":   # an example that listens beyond loopback must name a key file
+                for profile in tomllib.loads(path.read_text(encoding="utf-8"))["profiles"].values():
+                    for step in profile["steps"]:
+                        if not step.get("env", {}).get("BIND_HOST", "127.0.0.1").startswith("127."):
+                            self.assertIn("API_KEY_FILE", step["env"], path.name)
 
     def test_scripts_never_assign_injected_values(self):
-        for path in SCRIPTS:
+        for path in [*SCRIPTS, *(p for p in repo_files() if p.suffix == ".env")]:
             self.assertNotRegex(code_of(path), r"(?m)^\s*(export\s+)?ST_[A-Z_]+=", path.name)
 
     def test_front_refuses_lan_without_key(self):
@@ -186,7 +192,7 @@ class TestRelease(unittest.TestCase):
         env.update(MAYA_ROOT="/nonexistent", MODEL_DIR="/nonexistent", CUDA_ARCH="120")
         lan = {**env, "MAYA_HTTP_HOST": "0.0.0.0"}
         launcher = (RECIPE / "scripts/run_ds4_front_serve.sh").as_posix()
-        cases = [(lan, "", []), (lan, "short", []), (lan, "a" * 16 + ",b", []), ({**env, "ST_HOST": "0.0.0.0"}, "", []),
+        cases = [(lan, "", []), (lan, "short", []), (lan, "a" * 16 + ",b", []), ({**env, "BIND_HOST": "0.0.0.0"}, "", []),
                  (env, "", ["--host", "0.0.0.0"]), (env, "", ["--host=0.0.0.0"]), (env, "", ["--api-key", "x"]),
                  (env, "", ["--port", "1"])]
         for environment, key, extra in cases:
@@ -324,13 +330,30 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual(models({"basalt"}, "single"), {"qwen4-35b-a3b", "mistral-5-nano", "hy4.1-flash"})
         self.assertEqual(models({"strata", "polystrata"}, "single"),
                          {"qwen4-35b-a3b", "mistral-5-nano", "muse-glimmer-1.5-30b"})
-        self.assertEqual(models({"llamacpp-rpc"}, "dual"), {"muse-glimmer-1.5-30b", "agent-venus-125b"})
+        self.assertEqual(models({"llamacpp-rpc"}, "dual"), {"muse-glimmer-1.5-30b"})
         self.assertEqual(models({"strata", "polystrata", "basalt", "mayaengine"}, "dual"), set())
         self.assertEqual(models({"maya-ds4"}, "dual"), {"ds4-1214-maya-xs"})
         self.assertEqual(models({"maya-ds4"}, "single"), set())
         self.assertEqual(CATALOG["engines"]["maya-ds4"]["version"], "v1.2.48")
-        self.assertEqual(CATALOG["engines"]["mayaengine"]["version"], "v2.0.0")
-        self.assertNotIn("glm", json.dumps(CATALOG).lower())
+        self.assertEqual(CATALOG["engines"]["mayaengine"]["version"], "v2.0.3")
+        self.assertNotRegex(json.dumps(CATALOG).lower(), "glm|venus")
+
+    def test_setup_scripts_pin_what_the_catalog_pins(self):
+        engines = CATALOG["engines"]
+
+        def script(path):
+            return (ROOT / path).read_text(encoding="utf-8")
+
+        strata = script("recipes/strata/scripts/setup_strata.sh")
+        for key in ("polystrata", "strata"):
+            self.assertRegex(strata, rf"TAG={re.escape(engines[key]['version'])}\n\s*COMMIT={engines[key]['commit']}\n")
+        llama, ds4 = engines["llamacpp-rpc"], engines["maya-ds4"]
+        self.assertIn(f"TAG={llama['version']}\nCOMMIT={llama['commit']}\n",
+                      script("recipes/strata/rpc-llamacpp/scripts/build_llamacpp.sh"))
+        self.assertIn(f'MAYA_TAG="{ds4["version"]}"\nMAYA_COMMIT="{ds4["commit"]}"\n',
+                      script("recipes/maya-v1.2.48-ds4/scripts/common.sh"))
+        self.assertIn(f"SHA256={engines['mayaengine']['asset']['sha256']}\n",
+                      script("recipes/maya-v2.0.3-single/scripts/install_maya.sh"))
 
     def test_choices_meet_the_floor_and_their_env_is_read(self):
         floor = CATALOG["floor"]
@@ -340,6 +363,7 @@ class TestCatalog(unittest.TestCase):
         known = {c["id"] for c in CATALOG["choices"]}
         self.assertLessEqual(set(CATALOG["dual_agent"]["primary"] + CATALOG["dual_agent"]["subagent"]), known)
         for choice in CATALOG["choices"]:
+            self.assertIn(choice["tested"], {"maintainer", "history", "none"}, choice["id"])
             self.assertTrue(all(tokens >= floor["context"] for _, tokens in choice["context"]), choice["id"])
             self.assertEqual(choice["context"][-1][0], 0, choice["id"])
             for step in choice["steps"]:
@@ -368,6 +392,15 @@ class TestPlanner(unittest.TestCase):
         blackwell = plan.recommend([BOX_5070])
         self.assertEqual(ids(blackwell)[0], "basalt-qwen4")
         self.assertIn("basalt-mistral5", ids(blackwell))
+        # A 64 GB PC runs Hy4.1 from the STQ pack; NVFP4 needs 96 GB.
+        self.assertIn("basalt-hy41-stq", ids(blackwell))
+        self.assertIn("basalt-hy41", blackwell["rejected"])
+
+    def test_untested_plans_say_so(self):
+        plans = {p["id"]: p for p in plan.recommend([BOX_5070])["plans"]}
+        self.assertEqual(plans["basalt-qwen4"]["services"][0]["tested"], "maintainer")
+        self.assertFalse([w for w in plans["basalt-qwen4"]["warnings"] if "not been run" in w])
+        self.assertTrue([w for w in plans["strata-muse"]["warnings"] if "not been run" in w])
 
     def test_single_24gb(self):
         result = plan.recommend([BOX_3090])
@@ -385,12 +418,13 @@ class TestPlanner(unittest.TestCase):
             self.assertEqual([(s["choice"], s["node"], s["port"]) for s in agents["services"]],
                              [("basalt-mistral5", "head", 8080), ("polystrata-qwen4", "peer", 8081)])
             self.assertIn("llamacpp-rpc-muse", ids(result))
-            self.assertIn("llamacpp-rpc-venus", result["rejected"])
 
     def test_limits_rule_choices_out(self):
         self.assertEqual(ids(plan.recommend([machine(ram=23.4)])), ["polystrata-qwen4-lite"])
         old_glibc = plan.recommend([machine(mib=12227, cap="12.0", ram=62.4, glibc="2.35")])
         self.assertEqual(ids(old_glibc)[0], "polystrata-qwen4")
+        self.assertFalse([i for i in ids(old_glibc) if i.startswith(("basalt", "maya2"))])
+        self.assertIn("glibc 2.35 < 2.38", " ".join(old_glibc["rejected"]["maya2-nemochonk-s"]))
         self.assertEqual(ids(plan.recommend([machine(system="windows")])), [])
         small = plan.recommend([BOX_5070, machine(name="gpu-back", mib=8192)])
         self.assertNotIn("maya-ds4-dual", ids(small))
@@ -443,6 +477,31 @@ class TestProfile(unittest.TestCase):
             self.assertEqual([sorted(s["env"]) for s in shown["steps"]],
                              [sorted(s["env"]) for s in written["steps"]], path.name)
 
+    def test_lan_profiles_open_only_the_http_servers_with_a_key(self):
+        cases = (([BOX_5070, BACK_3060], AGENT_PLAN), ([BOX_5070, BACK_3060], "maya-ds4-dual"),
+                 ([BOX_5070, BACK_3060], "llamacpp-rpc-muse"), ([BOX_3060], "polystrata-qwen4"))
+        for probes, plan_id in cases:
+            data = built(probes, plan_id, lan=True)
+            self.assertEqual(profiles.validate(data, allow_placeholders=True), [], plan_id)
+            profile = only_profile(data)
+            self.assertNotIn("tunnels", profile)
+            for step in profile["steps"]:
+                http = step["wait_port"] in (8080, 8081)
+                self.assertEqual(step["env"].get("BIND_HOST"), "0.0.0.0" if http else None, plan_id)
+                self.assertEqual("API_KEY_FILE" in step["env"], http, plan_id)
+            for endpoint in profile["endpoints"]:
+                self.assertRegex(endpoint["base_url"], r"^http://<(FRONT_|BACK_)?NODE_IP>:808[01]$")
+
+    def test_dual_agent_example_documents_a_working_lan_variant(self):
+        text = AGENT_EXAMPLE.read_text(encoding="utf-8")
+        text = re.sub(r"(?m)^base_url = .*\n# (base_url = .*)$", r"\1", text)
+        text = re.sub(r"(?m)^# ((?:BIND_HOST|API_KEY_FILE) = .*)$", r"\1", text)
+        data = tomllib.loads(text[:text.index("# Option A only.")])
+        self.assertEqual(profiles.validate(data, allow_placeholders=True), [])
+        shown, written = only_profile(data), only_profile(built([BOX_5070, BACK_3060], AGENT_PLAN, lan=True))
+        self.assertEqual(shown["endpoints"], written["endpoints"])
+        self.assertEqual([sorted(s["env"]) for s in shown["steps"]], [sorted(s["env"]) for s in written["steps"]])
+
     def test_validation_rejects_broken_profiles(self):
         data = built([BOX_5070, BACK_3060], AGENT_PLAN)
 
@@ -474,9 +533,14 @@ class TestProfile(unittest.TestCase):
 
     def test_verify_command_against_a_fake_server(self):
         data = built([BOX_3060], "polystrata-qwen4")
+        secret = "k" * 24
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
+                if self.headers.get("Authorization") != "Bearer " + secret:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
                 body = json.dumps({"data": [{"id": "qwen4-35b-a3b", "meta": {"n_ctx": 131072},
                                              "architecture": {"input_modalities": ["text"]}}]}).encode()
                 self.send_response(200)
@@ -490,14 +554,17 @@ class TestProfile(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             with tempfile.TemporaryDirectory() as folder:
-                path = pathlib.Path(folder, "profile.toml")
+                path, key_file = pathlib.Path(folder, "profile.toml"), pathlib.Path(folder, "api.key")
+                key_file.write_text(secret + "\n", encoding="utf-8")
                 only_profile(data)["endpoints"][0]["base_url"] = f"http://127.0.0.1:{server.server_port}"
                 only_profile(data)["steps"][0]["wait_port"] = server.server_port
+                only_profile(data)["steps"][0]["env"]["API_KEY_FILE"] = str(key_file)
+                env = {k: v for k, v in clean_env().items() if not k.endswith("_API_KEY")}
                 for context, code in ((131072, 0), (262144, 1)):
                     only_profile(data)["endpoints"][0]["context"] = context
                     path.write_text(profiles.dumps(data), encoding="utf-8")
                     run = subprocess.run([sys.executable, str(ROOT / "agent/profiles.py"), "verify", str(path)],
-                                         capture_output=True, text=True, timeout=60)
+                                         env=env, capture_output=True, text=True, timeout=60)
                     self.assertEqual(run.returncode, code, run.stdout + run.stderr)
                 self.assertIn("context Mismatch", run.stdout)
         finally:
@@ -524,7 +591,9 @@ class TestLaunchers(unittest.TestCase):
         return path.as_posix()
 
     def stub(self, name: str) -> str:
-        return self.file(name, "#!/usr/bin/env bash\nprintf 'ARG %s\\n' \"$@\"\n")
+        """Prints its arguments, then the server key it inherited from the environment."""
+        return self.file(name, "#!/usr/bin/env bash\nprintf 'ARG %s\\n' \"$@\"\n"
+                               "printf 'KEY %s\\n' \"${LLAMA_API_KEY:-}\"\n")
 
     def env_of(self, probes, plan_id: str, step: int = 0) -> dict:
         return profiles.step_env(only_profile(built(probes, plan_id)), step)
@@ -533,10 +602,10 @@ class TestLaunchers(unittest.TestCase):
         return subprocess.run([self.bash, (ROOT / script).as_posix()], env={**clean_env(), **env},
                               capture_output=True, text=True, encoding="utf-8", timeout=120)
 
-    def args_of(self, script: str, env: dict) -> list[str]:
+    def args_of(self, script: str, env: dict, tag: str = "ARG") -> list[str]:
         run = self.launch(script, env)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        return [line[4:] for line in run.stdout.splitlines() if line.startswith("ARG ")]
+        return [line[len(tag) + 1:] for line in run.stdout.splitlines() if line.startswith(tag + " ")]
 
     def check(self, args: list[str], expected: dict):
         for flag, value in expected.items():
@@ -551,14 +620,19 @@ class TestLaunchers(unittest.TestCase):
         self.check(self.args_of(script, env), {
             "--alias": "qwen4-35b-a3b", "--host": "127.0.0.1", "--port": "8080", "--max-context": "131072",
             "--reasoning-budget-tokens": "4096", "--kv": "nvfp4", "--vram-reserve-mib": "544"})
-        refused = self.launch(script, {**env, "ST_HOST": "0.0.0.0"})
+        lan = {**env, "BIND_HOST": "0.0.0.0"}
+        refused = self.launch(script, lan)
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("ST_API_KEY_FILE", refused.stderr)
+        self.assertIn("API_KEY_FILE", refused.stderr)
+        self.assertNotEqual(self.launch(script, {**lan, "API_KEY_FILE": self.file("weak.key", "short\n")}).returncode, 0)
         key = self.file("api.key", "a" * 24 + "\n")
-        self.check(self.args_of(script, {**env, "ST_HOST": "0.0.0.0", "ST_API_KEY_FILE": key}), {"--api-key-file": key})
+        args = self.args_of(script, {**lan, "API_KEY_FILE": key})
+        self.check(args, {"--host": "0.0.0.0", "--api-key-file": key})
+        self.assertNotIn("a" * 24, " ".join(args))
 
     def test_strata_renders_a_copy(self):
-        self.file("poly/terminal/serve/server.py", "import sys\nfor a in sys.argv[1:]: print('ARG', a)\n")
+        self.file("poly/terminal/serve/server.py", "import os, sys\nfor a in sys.argv[1:]: print('ARG', a)\n"
+                                                  "print('KEY', os.environ.get('STRATA_API_KEY', ''))\n")
         base_text = json.dumps({"exe": "e", "args": ["--model", "m", "--max-context", "4096", "--kv", "f16"]})
         base = pathlib.Path(self.file("poly/terminal/strata-q.json", base_text))
         env = {**self.env_of([BOX_3060], "polystrata-qwen4"), "STRATA_HOME": (self.dir / "poly").as_posix(),
@@ -572,8 +646,12 @@ class TestLaunchers(unittest.TestCase):
         shared = json.loads(base.with_name("strata-q.st.shared-settings.json").read_text(encoding="utf-8"))
         self.assertEqual(shared["max_tokens"], 16384)
         self.assertEqual(base.read_text(encoding="utf-8"), base_text)
-        refused = self.launch("recipes/strata/scripts/run_strata.sh", {**env, "ST_HOST": "0.0.0.0"})
-        self.assertIn("STRATA_API_KEY", refused.stderr)
+        script = "recipes/strata/scripts/run_strata.sh"
+        lan = {**env, "BIND_HOST": "0.0.0.0"}
+        self.assertIn("STRATA_API_KEY", self.launch(script, lan).stderr)
+        keyed = {**lan, "API_KEY_FILE": self.file("api.key", "a" * 24 + "\r\n")}
+        self.assertEqual(self.args_of(script, keyed, "KEY"), ["a" * 24])
+        self.assertNotIn("a" * 24, " ".join(self.args_of(script, keyed)))
 
     def test_llamacpp_front_and_back(self):
         pair = [BOX_5070, BACK_3060]
@@ -582,9 +660,14 @@ class TestLaunchers(unittest.TestCase):
         home = (self.dir / "llama").as_posix()
         front = {**self.env_of(pair, "llamacpp-rpc-muse", 1), "LLAMA_HOME": home, "MODEL_PATH": self.file("m.gguf"),
                  "LLAMA_RPC": "192.0.2.2:50052"}
-        self.check(self.args_of("recipes/strata/rpc-llamacpp/scripts/run_llama_front.sh", front), {
+        front_script = "recipes/strata/rpc-llamacpp/scripts/run_llama_front.sh"
+        self.check(self.args_of(front_script, front), {
             "--alias": "muse-glimmer-1.5-30b", "-c": "65536", "-n": "16384", "--reasoning-budget": "4096",
             "--rpc": "192.0.2.2:50052", "-ctk": "q8_0", "--port": "8080", "-np": "1"})
+        lan = {**front, "BIND_HOST": "0.0.0.0"}
+        self.assertIn("LLAMA_API_KEY", self.launch(front_script, lan).stderr)
+        keyed = {**lan, "API_KEY_FILE": self.file("api.key", "b" * 24 + "\n")}
+        self.assertEqual(self.args_of(front_script, keyed, "KEY"), ["b" * 24])
         script = "recipes/strata/rpc-llamacpp/scripts/run_rpc_back.sh"
         back = {**self.env_of(pair, "llamacpp-rpc-muse", 0), "LLAMA_HOME": home, "RPC_BIND": "192.0.2.2"}
         self.check(self.args_of(script, back), {"-H": "192.0.2.2", "-p": "50052"})
@@ -594,11 +677,23 @@ class TestLaunchers(unittest.TestCase):
         env = {**self.env_of([BOX_5070], "maya2-nemochonk-s"), "MAYA_BIN": self.stub("maya"),
                "MAYA_DATA_DIR": (self.dir / "data").as_posix(), "MODEL_PATH": self.file("m.gguf"),
                "PYTHON_BIN": pathlib.Path(sys.executable).as_posix()}
-        script = "recipes/maya-v2.0.0-single/scripts/run_maya_serve.sh"
-        self.check(self.args_of(script, env), {"--model": "nemochonk", "--max-context": "65536", "--port": "8080"})
+        script = "recipes/maya-v2.0.3-single/scripts/run_maya_serve.sh"
+        args = self.args_of(script, env)
+        self.check(args, {"--model": "nemochonk", "--max-context": "65536", "--port": "8080", "--drafting": "off"})
+        self.assertNotIn("--kv", args)      # nemochonk rejects q8
+        self.assertNotIn("--config", args)
         saved = json.loads((self.dir / "data/config/server_settings.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["thinking_budget"], 4096)
-        self.assertNotEqual(self.launch(script, {**env, "ST_HOST": "0.0.0.0"}).returncode, 0)
+        self.check(self.args_of(script, {**env, "MAYA_KV": "f16"}), {"--kv": "f16"})
+        lan = {**env, "BIND_HOST": "0.0.0.0"}
+        self.assertIn("MAYA_API_KEY", self.launch(script, lan).stderr)
+        args = self.args_of(script, {**lan, "API_KEY_FILE": self.file("api.key", "c" * 24 + "\n")})
+        self.assertNotIn("c" * 24, " ".join(args))
+        config = pathlib.Path(args[args.index("--config") + 1])
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8")),
+                         {"model_id": "nemochonk", "settings": {"api_key": "c" * 24}})
+        if os.name != "nt":
+            self.assertEqual(config.stat().st_mode & 0o777, 0o600)
 
     def ds4_env(self, step: int) -> dict:
         self.file("fake/systemctl", "#!/usr/bin/env bash\necho inactive\n")
@@ -628,6 +723,43 @@ class TestLaunchers(unittest.TestCase):
         shared = json.loads((self.dir / "maya/ds4_front.shared-settings.json").read_text(encoding="utf-8"))
         self.assertEqual(shared["max_tokens"], 16384)
         self.assertIn("pictures are not read", self.launch(script, {**env, "ST_VISION": "on"}).stderr)
+        lan = {**env, "BIND_HOST": "0.0.0.0"}
+        self.assertIn("MAYA_API_KEY", self.launch(script, lan).stderr)
+        keyed = {**lan, "API_KEY_FILE": self.file("api.key", "d" * 24 + "\n")}
+        self.check(self.args_of(script, keyed), {"--host": "0.0.0.0"})
+
+    def from_config(self, recipe: str, script: str, overrides: dict, injected: dict) -> list[str]:
+        """Source config.example.env, point it at stubs, then launch as a manual start would."""
+        local = self.file("overrides.env", "".join(f"{k}='{v}'\n" for k, v in overrides.items()))
+        run = subprocess.run([self.bash, "-c", 'set -a; . "$1"; . "$2"; set +a; exec bash "$3"', "bash",
+                              (ROOT / recipe / "config.example.env").as_posix(), local, (ROOT / recipe / script).as_posix()],
+                             env={**clean_env(), **injected}, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return [line[4:] for line in run.stdout.splitlines() if line.startswith("ARG ")]
+
+    def test_config_env_starts_conservative_and_injected_values_win(self):
+        self.stub("basalt/bin/basalt")
+        basalt = {"BASALT_HOME": (self.dir / "basalt").as_posix(), "MODEL_PATH": self.file("m.basalt")}
+        self.check(self.from_config("recipes/basalt", "scripts/run_basalt.sh", basalt, {}),
+                   {"--max-context": "131072", "--kv": "nvfp4", "--host": "127.0.0.1"})
+        self.check(self.from_config("recipes/basalt", "scripts/run_basalt.sh", basalt, {"ST_CONTEXT": "65536"}),
+                   {"--max-context": "65536"})
+
+        self.file("poly/terminal/serve/server.py", "import sys\nfor a in sys.argv[1:]: print('ARG', a)\n")
+        base = pathlib.Path(self.file("poly/terminal/strata-q.json", json.dumps({"args": ["--max-context", "1"]})))
+        strata = {"STRATA_HOME": (self.dir / "poly").as_posix(), "PYTHON_BIN": pathlib.Path(sys.executable).as_posix()}
+        self.from_config("recipes/strata", "scripts/run_strata.sh", strata, {"ST_CONTEXT": "262144"})
+        rendered = json.loads(base.with_name("strata-q.st.json").read_text(encoding="utf-8"))
+        self.assertEqual(rendered["args"], ["--max-context", "262144", "--kv", "q8_0", "--vram-reserve-mib", "768"])
+        self.assertEqual(rendered["model_name"], "qwen4-35b-a3b")
+
+        self.stub("llama/build/bin/llama-server")
+        self.stub("llama/build/bin/ggml-rpc-server")
+        llama = {"LLAMA_HOME": (self.dir / "llama").as_posix(), "MODEL_PATH": self.file("m.gguf")}
+        self.check(self.from_config("recipes/strata/rpc-llamacpp", "scripts/run_llama_front.sh", llama, {}),
+                   {"-c": "65536", "-n": "16384", "--rpc": "192.0.2.2:50052", "-ctk": "q8_0"})
+        self.check(self.from_config("recipes/strata/rpc-llamacpp", "scripts/run_rpc_back.sh", llama, {}),
+                   {"-H": "192.0.2.2", "-p": "50052"})
 
 
 class TestStage(unittest.TestCase):
@@ -681,6 +813,9 @@ class TestStage(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("/releases/download/v0.12.0/", run.stdout)
         self.assertIn("/resolve/e986e975935d96b01f491dd9f9bf4ca9dce112d5/", run.stdout)
+        maya = subprocess.run([sys.executable, str(ROOT / "agent/stage.py"), "maya2-nemochonk-s", "--dry-run"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertIn("maya-engine-2.0.3-linux-x86_64.sh.sig", maya.stdout)
         unknown = subprocess.run([sys.executable, str(ROOT / "agent/stage.py"), "nope", "--dry-run"],
                                  capture_output=True, text=True, timeout=60)
         self.assertNotEqual(unknown.returncode, 0)

@@ -24,7 +24,7 @@
 | | `cmd` | 前台启动命令 |
 | | `wait_port` | 就绪前要等的端口 |
 | | `role` **新增** | 本步骤使用哪个端点的参数 |
-| `[profiles.X.steps.env]` **新增** | 任意 `KEY = "字符串"` | 路径、绑定地址和调优旋钮 |
+| `[profiles.X.steps.env]` **新增** | 任意 `KEY = "字符串"` | 路径、绑定地址、密钥文件路径和调优旋钮 |
 | `[[profiles.X.endpoints]]` | `role` | `primary` 或 `subagent` |
 | | `model_id` | `/v1/models` 应返回的名字 |
 | | `base_url` | 客户端访问地址，必须带端口 |
@@ -33,6 +33,14 @@
 | | `thinking_budget` **新增** | 思考预算，≥4096，且 ≤ `output` |
 | | `vision` | 是否读图 |
 | `[[profiles.X.tunnels]]` | `host`、`remote`、`local` | 可选；由中控或用户建立 SSH 隧道 |
+
+各引擎通用的 `env` 键：
+
+| 键 | 缺省 | 含义 |
+| --- | --- | --- |
+| `ST_REPO` | 无 | 仓库在该机器上的路径，供 `cmd` 引用 |
+| `BIND_HOST` | `127.0.0.1` | 服务绑定地址 |
+| `API_KEY_FILE` | 无 | 密钥**文件**的绝对路径（不展开 `~`）；密钥本身不写进 profile |
 
 ## 注入规则
 
@@ -47,13 +55,51 @@
 | `ST_VISION` | 端点 `vision`（`on` / `off`） |
 | `ST_PORT` | 该步的 `wait_port` |
 
-- 上表的 `ST_*` 不能写在 `env` 里；要改就改端点字段。
+- 上表的变量不能写在 `env` 里；要改就改端点字段。
 - 启动脚本只用 `${变量:-缺省}` 读取，**不得覆盖注入值**；渲染出的 JSON 配置也以注入值为准，示例 JSON 只是模板。
+- 优先级：profile 注入的 `ST_*` > 引擎前缀变量（`BASALT_CONTEXT`、`STRATA_CONTEXT`、`LLAMA_CONTEXT`、
+  `MAYA_MAX_CONTEXT` 等，用于不带 profile 的手动启动，见各配方的 `config.example.env`）> 脚本缺省。
 - 不要在 `cmd` 里 `source` 一个会改写这些变量的文件。
-- `ST_HOST`（写在 `env` 里）决定绑定地址，缺省 `127.0.0.1`。非回环地址必须带密钥：
-  `MAYA_API_KEY`（DS4）、`STRATA_API_KEY`、`LLAMA_API_KEY` 从环境读取；Basalt 用 `ST_API_KEY_FILE`。
-  **密钥不要写进 profile**，在启动它的 shell 里设置。
-- `ST_REPO` 是仓库在该机器上的路径，供 `cmd` 引用。
+
+## 网络访问
+
+下面两种都是正式支持的方式。不写 `BIND_HOST` 就是只在本机回环。
+
+### A. 回环（缺省）
+
+本机客户端直接用 `http://127.0.0.1:端口`。另一台机器经 SSH 隧道访问，profile 里用 `[[profiles.X.tunnels]]` 记录：
+`ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 <节点>`。
+
+### B. 局域网直连
+
+`agent/plan.py --lan --write-profile profile.toml` 直接生成。手改时是三处：
+
+1. 服务步骤的 `env`：`BIND_HOST = "0.0.0.0"`，`API_KEY_FILE = "/绝对路径/api.key"`。
+2. 端点的 `base_url` 改成 `http://<节点 IP>:端口`。
+3. 删掉对应的 `[[profiles.X.tunnels]]`。
+
+在提供服务的机器上建密钥文件，并用防火墙只放行客户端（先放行 SSH，再启用防火墙）：
+
+```bash
+mkdir -p ~/.config/strata-tunnel
+(umask 077; openssl rand -hex 24 > ~/.config/strata-tunnel/api.key)
+sudo ufw allow from <客户端 IP> to any port 8080 proto tcp
+sudo ufw deny 8080/tcp
+```
+
+中控和客户端直连 `base_url`，带 `Authorization: Bearer <密钥>`。没有密钥时启动脚本拒绝绑定非回环地址。
+传输是明文 HTTP，只在可信局域网里用。
+
+| 引擎 | 密钥怎样交给服务端（都不出现在进程列表里） |
+| --- | --- |
+| Maya v1.2.48 | 环境变量 `MAYA_API_KEY`，可从 `API_KEY_FILE` 读入 |
+| Basalt | `--api-key-file` |
+| Strata / PolyStrata | 环境变量 `STRATA_API_KEY`，同上 |
+| llama.cpp | 环境变量 `LLAMA_API_KEY`，同上 |
+| MayaEngine v2.0.3 | 启动脚本写入权限 0600 的私有配置文件；绑定 `0.0.0.0` 时只接受非浏览器请求 |
+
+双机链路端口（DS4 的 19090、llama.cpp RPC 的 50052）没有认证，也不受 `BIND_HOST` 控制：用 `MAYA_POOL_BIND` /
+`RPC_BIND` 绑定链路地址，并用防火墙限定为只放行另一台机器。
 
 ## 加载器
 
@@ -64,7 +110,8 @@ python3 agent/profiles.py exec   profile.toml --step 0   # 在当前终端前台
 python3 agent/profiles.py verify profile.toml            # 用 /v1/models 核对端点
 ```
 
-`exec` 只在本机执行，不做 SSH；后端步骤请在后端机器上运行。需要 Python 3.11+，或 3.10 加 `tomli`。
+`exec` 只在本机执行，不做 SSH；后端步骤请在后端机器上运行。`verify` 的密钥依次取自环境变量
+（`ST_API_KEY` 等）、`API_KEY_FILE`、该端点步骤的 `API_KEY_FILE`。需要 Python 3.11+，或 3.10 加 `tomli`。
 
 ## 真值以 `/v1/models` 为准
 
@@ -74,7 +121,7 @@ python3 agent/profiles.py verify profile.toml            # 用 /v1/models 核对
 | 引擎 | id | 上下文（`meta.n_ctx`） | 模态 |
 | --- | --- | --- | --- |
 | Basalt、Strata、PolyStrata、llama.cpp、Maya v1.2.48 | 有 | 有 | 有 |
-| MayaEngine v2.0.0 | 有 | **没有** | **没有** |
+| MayaEngine v2.0.3 | 有 | **没有** | **没有** |
 
 拿不到的字段标 **Unverified**，不能当作通过。
 
@@ -86,4 +133,4 @@ python3 agent/profiles.py verify profile.toml            # 用 /v1/models 核对
 | Basalt | `--max-context` | 服务端无缺省上限：不传 `max_tokens` 时用剩余上下文 | `--reasoning-budget-tokens` |
 | Strata / PolyStrata | 改写运行配置里的 `--max-context` / `--ctx` | `*.shared-settings.json` | 配置键 |
 | llama.cpp | `-c`（`-np 1`） | `-n` | `--reasoning-budget` |
-| MayaEngine v2.0.0 | `--max-context` | **无法在服务端设置**：缺省 256，客户端必须传 `max_tokens` | `server_settings.json` |
+| MayaEngine v2.0.3 | `--max-context` | **无法在服务端设置**：缺省 256，客户端必须传 `max_tokens`（≥16384） | `server_settings.json` |

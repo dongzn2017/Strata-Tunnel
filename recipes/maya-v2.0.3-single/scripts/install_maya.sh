@@ -5,7 +5,7 @@ set -euo pipefail
 
 need_env MAYA_INSTALLER MAYA_DATA_DIR
 need_cmd sha256sum
-SHA256=d58c409c203f54a8b0b8e515be398fae0afb59498f053fe533e3002641665735
+SHA256=e42029c02754fa82a738437ec855a00d41eb00172d61a9b5b790fceb2dee8d33
 [ -f "$MAYA_INSTALLER" ] || die "no installer at $MAYA_INSTALLER; run agent/stage.py"
 [ -f "$MAYA_INSTALLER.sig" ] || die "no $MAYA_INSTALLER.sig; run agent/stage.py"
 echo "$SHA256  $MAYA_INSTALLER" | sha256sum --check --status || die "installer SHA-256 mismatch"

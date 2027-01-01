@@ -38,8 +38,8 @@ python3 agent/plan.py --probe .sidecar/front.json         # 只给建议，不�
 | Basalt | 单机，主卡须为 Blackwell（12 GB+） | v0.12.0 | Qwen4-35B-A3B、Mistral 5 Nano、Hy4.1-Flash | [basalt](recipes/basalt/README.md) |
 | PolyStrata | 单机 | v0.2.20-poly.14 | Qwen4-35B-A3B（含 3060 子 Agent） | [strata](recipes/strata/README.md) |
 | Strata | 单机 | v0.2.47 | Mistral 5 Nano、Muse-Glimmer-1.5-30B | [strata](recipes/strata/README.md) |
-| llama.cpp RPC | 双机 | b13800 | Muse-Glimmer-1.5-30B、Agent-Venus-125B | [rpc-llamacpp](recipes/strata/rpc-llamacpp/README.md) |
-| MayaEngine | 单机 | v2.0.0 | Mistral 5 Nano、Hy4.1-Flash | [maya-v2.0.0-single](recipes/maya-v2.0.0-single/README.md) |
+| llama.cpp RPC | 双机 | b13800 | Muse-Glimmer-1.5-30B | [rpc-llamacpp](recipes/strata/rpc-llamacpp/README.md) |
+| MayaEngine | 单机（glibc 2.38+） | v2.0.3 | Mistral 5 Nano、Hy4.1-Flash | [maya-v2.0.3-single](recipes/maya-v2.0.3-single/README.md) |
 | Project Maya | 双机原生 TCP | v1.2.48（锁定） | 仅 DeepSeek-V4.1-Flash-1214（Maya-XS） | [maya-v1.2.48-ds4](recipes/maya-v1.2.48-ds4/README.md) |
 
 Strata 和 PolyStrata **不能**把一个模型切到两台机器上，所以“双机 RPC”用的是上游 llama.cpp。
@@ -49,12 +49,13 @@ Qwen4 子 Agent）。
 
 ### 验证程度
 
-| 状态 | 范围 |
+| 状态 | 范围（目录里的 `tested` 字段） |
 | --- | --- |
-| 参数来自本项目早期版本的真机记录 | DS4 双机；PolyStrata Qwen4（3060）；Basalt Qwen4（当时是 v0.10.0） |
-| 只对照上游源码和文档，**没有真机运行过** | 其余组合，文中标 `TODO(verify-on-host)` |
+| 维护者在本机运行过该引擎版本和模型 `maintainer` | Basalt v0.12.0：Qwen4、Mistral 5 Nano、Hy4.1（STQ） |
+| 本项目早期版本有真机记录 `history` | DS4 双机；PolyStrata Qwen4（3060） |
+| 只对照上游源码和文档，**没有真机运行过** `none` | 其余组合 |
 
-整理后的启动脚本本身都还没有在真机上跑过。
+整理后的启动脚本本身都还没有在真机上跑过。配方 README 里的 `TODO(verify-on-host)` 标出仍待实机确认的部分。
 
 ## 统一底线
 
@@ -69,7 +70,8 @@ Cockpit）或你自己。字段、注入规则和真值校验见 [PROFILE_SPEC.m
 
 ## 安全默认
 
-- 服务默认只监听 `127.0.0.1`；监听局域网必须带密钥，否则拒绝启动（MayaEngine v2.0.0 只允许回环）。
+- 服务默认只监听 `127.0.0.1`。局域网直连是正式支持的选项：`BIND_HOST=0.0.0.0` 加密钥文件和防火墙
+  （`plan.py --lan`，见 [PROFILE_SPEC.md](PROFILE_SPEC.md#网络访问)）；没有密钥拒绝启动。
 - 双机链路（Maya 的 19090、llama.cpp RPC 的 50052）没有认证和加密，必须用防火墙限定为只放行前端机器。
 - 引擎固定到版本和 commit；本仓库下载的文件逐个校验 SHA-256，Strata / PolyStrata 的权重由其上游安装器校验。
 

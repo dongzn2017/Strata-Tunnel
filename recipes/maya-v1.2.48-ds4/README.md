@@ -72,10 +72,11 @@ The default HTTP address is `127.0.0.1`. Reach it from another PC through an SSH
 ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 <front-node-ssh-alias>
 ```
 
-To listen on the LAN, set `MAYA_HTTP_HOST` **and** `MAYA_API_KEY` (at least 16 characters, for
-example `openssl rand -hex 24`). The front launcher refuses a non-loopback address without a key.
-The key is read from the environment so it does not show up in the process list. The link is plain
-HTTP: use it on a trusted network only.
+To listen on the LAN with a profile, set `BIND_HOST` and `API_KEY_FILE` in the front step env (or
+let `plan.py --lan` write them; see [PROFILE_SPEC.md](../../PROFILE_SPEC.md)). Without a profile,
+set `MAYA_HTTP_HOST` and `MAYA_API_KEY`. The front launcher refuses a non-loopback address without
+a key of 16+ characters (for example `openssl rand -hex 24`). The key is read from the environment
+so it does not show up in the process list. The link is plain HTTP: use it on a trusted network only.
 
 Port 19090 on the back node has **no authentication and no encryption**. `MAYA_POOL_PEER` only
 filters by source address. Firewall both ports:

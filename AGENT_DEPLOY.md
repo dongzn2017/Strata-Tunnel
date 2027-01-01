@@ -18,7 +18,8 @@ fails, stop and say what failed.
 - `profile.toml` is the only place to change settings ([contract](PROFILE_SPEC.md)).
 - Launchers stay in the foreground. If the user wants them in the background, the user's own tool
   (tmux, Cockpit, systemd) does that.
-- `TODO(verify-on-host)` marks something that has never been run. Tell the user before relying on it.
+- A plan with `"tested": "none"`, or `TODO(verify-on-host)` in a recipe, means it has never been run
+  on real hardware. Tell the user before relying on it.
 
 ## Floor
 
@@ -52,7 +53,7 @@ Show the user the `plans` (the first is recommended) with their `warnings`, and 
 | `basalt-*` | [recipes/basalt](recipes/basalt/README.md) |
 | `polystrata-*`, `strata-*` | [recipes/strata](recipes/strata/README.md) |
 | `llamacpp-rpc-*` | [recipes/strata/rpc-llamacpp](recipes/strata/rpc-llamacpp/README.md) |
-| `maya2-*` | [recipes/maya-v2.0.0-single](recipes/maya-v2.0.0-single/README.md) |
+| `maya2-*` | [recipes/maya-v2.0.3-single](recipes/maya-v2.0.3-single/README.md) |
 | `maya-ds4-dual` | [recipes/maya-v1.2.48-ds4](recipes/maya-v1.2.48-ds4/README.md) |
 | `dual-agent:<primary>+<subagent>` | the two recipes of those ids |
 
@@ -65,8 +66,13 @@ python3 agent/plan.py --probe .sidecar/front.json [--probe .sidecar/back.json] \
     --pick <plan-id> --write-profile profile.toml
 ```
 
-Ask the user for every `<...>` listed under `to_fill` (the addresses of the link between the PCs,
-and paths on the back PC), edit `profile.toml`, then:
+By default every server listens on loopback only (with a tunnel for the sub-agent). If the user
+wants other PCs to connect directly, add `--lan`: servers bind `0.0.0.0` and require a key file.
+Ask first, then on each serving PC create the key and firewall the port
+([network options](PROFILE_SPEC.md#网络访问)).
+
+Ask the user for every `<...>` listed under `to_fill` (addresses, and paths on the back PC),
+edit `profile.toml`, then:
 
 ```bash
 python3 agent/profiles.py check profile.toml
@@ -100,7 +106,7 @@ eval "$(python3 agent/profiles.py env profile.toml --step N)"
 | basalt | `recipes/basalt/scripts/setup_basalt.sh` |
 | strata | `recipes/strata/scripts/setup_strata.sh` (also downloads the model) |
 | rpc-llamacpp | `recipes/strata/rpc-llamacpp/scripts/build_llamacpp.sh`, on both PCs |
-| maya v2.0.0 | `recipes/maya-v2.0.0-single/scripts/install_maya.sh` |
+| maya v2.0.3 | `recipes/maya-v2.0.3-single/scripts/install_maya.sh` |
 | DS4 | see below |
 
 **DS4**, in `recipes/maya-v1.2.48-ds4/`: `scripts/preflight.sh front` and `back` (last line
@@ -121,7 +127,7 @@ python3 agent/profiles.py exec profile.toml --step 0
 ```
 
 Do not run this through a tool call that waits for the command to finish: it never exits.
-For a dual-agent profile, then open the tunnel listed in it:
+For a loopback dual-agent profile, then open the tunnel listed in it:
 `ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 <back-alias>`.
 
 ## 7. Verify
@@ -130,8 +136,9 @@ For a dual-agent profile, then open the tunnel listed in it:
 python3 agent/profiles.py verify profile.toml
 ```
 
-Every `model_id` and `context` must be `OK`. `Unverified` (MayaEngine v2.0.0) is not a pass: say so.
-Then send one real request to each endpoint and check the answer:
+Every `model_id` and `context` must be `OK`. `Unverified` (MayaEngine v2.0.3) is not a pass: say so.
+Then send one real request to each endpoint and check the answer. On a LAN profile add
+`-H "Authorization: Bearer $(cat <key file>)"`. With MayaEngine, `max_tokens` must be 16384 or more.
 
 ```bash
 curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \

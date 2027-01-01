@@ -6,13 +6,14 @@ set -euo pipefail
 need_env MAYA_ROOT MODEL_DIR CUDA_ARCH
 export MAYA_ROOT MODEL_DIR
 # Profile values (ST_*, injected by agent/profiles.py) win over config.env and the defaults here.
-export MAYA_HTTP_HOST="${ST_HOST:-${MAYA_HTTP_HOST:-127.0.0.1}}"
+export MAYA_HTTP_HOST="${BIND_HOST:-${MAYA_HTTP_HOST:-127.0.0.1}}"
 export MAYA_HTTP_PORT="${ST_PORT:-${MAYA_HTTP_PORT:-8080}}"
 [ "${ST_VISION:-off}" != on ] || die "set vision = false: under MAYA_MIXED_FRONT the engine answers 'pictures are not read with two GPUs'"
 
 # The server reads MAYA_API_KEY from the environment, so the key never appears in `ps`.
 reject_bind_args "$@"
 if ! is_loopback "$MAYA_HTTP_HOST"; then
+  load_key MAYA_API_KEY
   require_strong_key MAYA_API_KEY "$MAYA_HTTP_HOST"
   export MAYA_API_KEY
 fi

@@ -6,9 +6,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 need_env STRATA_HOME
 reject_bind_args "$@"
-HOST="${ST_HOST:-127.0.0.1}"
+HOST="${BIND_HOST:-127.0.0.1}"
 # The server reads STRATA_API_KEY from the environment, so the key never appears in `ps`.
 if ! is_loopback "$HOST"; then
+  load_key STRATA_API_KEY
   require_strong_key STRATA_API_KEY "$HOST"
   export STRATA_API_KEY
 fi
@@ -28,4 +29,4 @@ OUT="${STRATA_CONFIG%.json}.st.json"
 
 cd "$STRATA_HOME"
 exec "$PY" -u terminal/serve/server.py --engine strata --config "$OUT" \
-  --host "$HOST" --port "${ST_PORT:-8080}" --idle-unload "${STRATA_IDLE_UNLOAD:-0}" "$@"
+  --host "$HOST" --port "${ST_PORT:-${STRATA_PORT:-8080}}" --idle-unload "${STRATA_IDLE_UNLOAD:-0}" "$@"
