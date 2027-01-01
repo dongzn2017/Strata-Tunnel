@@ -7,7 +7,7 @@
 ```text
 maya-v2-tcp/
 ├── patches/
-│   └── maya-v2.0.0-tcp-phase2.5.patch   # 纯 maya-core C++/CUDA 源码补丁 (148 KB, 16 files)
+│   └── maya-v2.0.0-tcp-phase2.5.patch   # 完整统一补丁：maya-core (16) + maya_app (2) = 18 files (150 KB)
 ├── scripts/
 │   ├── build_maya_tcp.sh                # 一键拉取 v2.0.0、打补丁并编译 maya-core
 │   ├── run_back.sh                      # Back 无头 Worker 启动脚本 (默认 3060: 30:46)
