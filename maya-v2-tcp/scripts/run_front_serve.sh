@@ -31,9 +31,11 @@ export MAYA_MTP_MAX_DRAFT="${MAYA_MTP_MAX_DRAFT}"
 exec "${MAYA_BIN}" \\
   --stage-range "${MAYA_STAGE_RANGE:-0:30}" \\
   --tcp-peer "${MAYA_TCP_PEER:-10.77.0.2:19090}" \\
-  --tcp-timeout-ms "${MAYA_TCP_TIMEOUT_MS:-180000}" \\
+  --tcp-timeout-ms "${MAYA_TCP_TIMEOUT_MS:-600000}" \\
   --prefill-chunk "${MAYA_PREFILL_CHUNK:-512}" \\
+  --prompt-cache "${MAYA_PROMPT_CACHE:-4}" \\
   --cpu-threads "${MAYA_CPU_THREADS:-12}" \\
+  --kv "${MAYA_KV:-q8}" \\
   --drafting "${MAYA_DRAFTING:-mtp}" \\
   "\$@"
 EOF
@@ -52,5 +54,5 @@ exec python3 -u -m maya_app \
   --model "$DIALECT" \
   --model-path "$MODEL_PATH" \
   --backend cuda \
-  --max-context "${MAYA_MAX_CONTEXT:-32768}" \
+  --max-context "${MAYA_MAX_CONTEXT:-131072}" \
   "$@"

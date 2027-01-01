@@ -3092,7 +3092,7 @@ index a480c80..62b3782 100644
                  "GLM-5.3-Flash requires positive geometry evidence (45 layers, 288 experts); "
                  f"got layers={n_layers!r}, experts={n_exp!r}"
 diff --git a/maya_app/serve/http_server.py b/maya_app/serve/http_server.py
-index 2343446..5875fc3 100644
+index 2343446..58a54fc 100644
 --- a/maya_app/serve/http_server.py
 +++ b/maya_app/serve/http_server.py
 @@ -1886,7 +1886,8 @@ class MayaRequestHandler(BaseHTTPRequestHandler):
@@ -3105,3 +3105,13 @@ index 2343446..5875fc3 100644
  
      def _has_sec_fetch_header(self) -> bool:
          """Return True if ANY non-empty ``Sec-Fetch-*`` browser fetch header is present (P0-2)."""
+@@ -2129,6 +2130,9 @@ class MayaRequestHandler(BaseHTTPRequestHandler):
+ 
+     def _safe_engine_error_message(self, exc: BaseException) -> str:
+         """Map engine errors to fixed allowlisted capacity/availability messages (ZERO raw exception/path/secret leaks, P1-06)."""
++        import sys, traceback
++        print(f"[maya_app engine_error] {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
++        traceback.print_exc(file=sys.stderr)
+         raw = str(exc).lower()
+         if "vram headroom" in raw:
+             return "out of VRAM headroom during KV cache growth; reduce --max-context or --parallel"

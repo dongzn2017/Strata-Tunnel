@@ -14,12 +14,14 @@ MODEL_PATH="${MODEL_PATH:-${GLM53_MODEL:-$HOME/models/GLM-5.3-Flash-Maya-S24/GLM
 exec "$MAYA_BIN" \
   --model "$MODEL_PATH" \
   --backend cuda \
-  --max-context "${MAYA_MAX_CONTEXT:-32768}" \
+  --max-context "${MAYA_MAX_CONTEXT:-131072}" \
   --prefill-chunk "${MAYA_PREFILL_CHUNK:-512}" \
   --reserve-gb "${MAYA_RESERVE_GB:-0.2}" \
   --ram-gb "${MAYA_RAM_GB:-26}" \
+  --prompt-cache "${MAYA_PROMPT_CACHE:-4}" \
   --cpu-threads "${MAYA_CPU_THREADS:-12}" \
-  --tcp-timeout-ms "${MAYA_TCP_TIMEOUT_MS:-180000}" \
+  --tcp-timeout-ms "${MAYA_TCP_TIMEOUT_MS:-600000}" \
+  --kv "${MAYA_KV:-q8}" \
   --drafting "${MAYA_DRAFTING:-mtp}" \
   --stage-range "${MAYA_STAGE_RANGE:-30:46}" \
   --tcp-listen "${MAYA_TCP_LISTEN:-10.77.0.2:19090}" \
