@@ -7,6 +7,7 @@ export LD_LIBRARY_PATH="${MAYA_CUDA_LIB_DIR:-/mnt/nvme4/engines/shared-cuda13:${
 export MAYA_Q4_LIVE_EXPERT_SWAPS="${MAYA_Q4_LIVE_EXPERT_SWAPS:-1}"
 export MAYA_GLM53_DMA_MIN_T="${MAYA_GLM53_DMA_MIN_T:-2}"
 export MAYA_MTP_MAX_DRAFT="${MAYA_MTP_MAX_DRAFT:-1}"
+export MAYA_EXTRA_ALLOWED_HOSTS="${MAYA_EXTRA_ALLOWED_HOSTS:-127.0.0.1:18080,localhost:18080}"
 
 MAYA_ROOT="${MAYA_ROOT:-/mnt/nvme4/maya-v2-tcp}"
 MAYA_BIN="${MAYA_BIN:-$MAYA_ROOT/build-sm120/maya-core}"
@@ -48,7 +49,8 @@ exec python3 -u -m maya_app \
   --host "$HTTP_HOST" \
   --port "$HTTP_PORT" \
   --ready-timeout "$READY_TIMEOUT" \
-  --model "$MODEL_PATH" \
+  --model "$DIALECT" \
+  --model-path "$MODEL_PATH" \
   --backend cuda \
   --max-context "${MAYA_MAX_CONTEXT:-32768}" \
   "$@"
