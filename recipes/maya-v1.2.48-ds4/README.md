@@ -1,9 +1,16 @@
 # Maya v1.2.48 dual-GPU DS4-1214 (Maya-XS)
 
 One model, DeepSeek-V4.1-Flash-1214, split layer-wise across two PCs over Maya's native TCP link:
-128K context, 16K output, DSpark drafting and pictures.
+128K context, 16K output and DSpark drafting. **Text only**, see below.
 
 Step-by-step commands with success criteria are in [AGENT_DEPLOY.md](../../AGENT_DEPLOY.md).
+
+## Pictures do not work in the split
+
+In `v1.2.48` the cross-PC link does not carry pictures: with `MAYA_MIXED_FRONT` (set by these
+scripts) a request with an image is answered with `pictures are not read with two GPUs`. The
+weights and the index still include the vision tower. `scripts/check_ready.py --vision` tests it if
+a later engine version adds support.
 
 ## Hardware this was run on
 
@@ -34,7 +41,7 @@ The scripts here are a cleaned-up version of those and still need a fresh run on
 | `scripts/pack_model.sh` | Build the zero-copy `maya-ds4/` index |
 | `scripts/sync_to_back.sh` | Copy weights and index to the back node |
 | `scripts/run_ds4_back.sh`, `scripts/run_ds4_front_serve.sh` | Foreground `exec` launchers |
-| `scripts/check_ready.py` | `/v1/models`, then one text and one picture request |
+| `scripts/check_ready.py` | Expected model listed, then a text request with a checked answer |
 | `ds4_front.example.json` | Template the front launcher renders to `$MAYA_ROOT/ds4_front.json` |
 | `dual_ds4.profile.example.toml` | Example for an external session manager |
 
@@ -72,7 +79,7 @@ Add your SSH allow rule before enabling `ufw`, or you lock yourself out.
 | Engine or tmux session disappears during the preload | `systemd-oomd` reacts to the page-cache pressure of a large `--ssd-cache`. `check_oomd.sh` refuses to start while it runs. |
 | RAM use far above the cache size | `--mmap-experts auto` with `--ssd-cache` keeps two copies. Keep `--mmap-experts on`. |
 | Experts slow down after a while with `--ssd-cache off` | They sit in evictable page cache instead of the engine's own memory. Set a cache size. |
-| Text works, pictures fail with "pictures need Pillow and numpy" | The venv misses `pillow` or `numpy`. The front launcher checks this before serving. |
+| A request with an image is rejected | Expected: the split does not carry pictures (above). |
 | `nvcc` rejects the compiler | Set `HOST_COMPILER=g++-14` (or an older release) and rebuild. |
 | Port 8080 opens but requests fail | An open port is not readiness. Use `check_ready.py`. |
 | Front cannot connect | Start the back node first and wait for `:19090`. Check `MAYA_POOL_PEER` is the front's address as the back sees it. |
@@ -84,7 +91,8 @@ start and it grows up to the cap, so allow a few minutes before the first answer
 ## Logs
 
 Both launchers stay in the foreground and also append to `$MAYA_ROOT/logs/` (`front-*.log`,
-`back-*.log`). Set `MAYA_LOG_DIR` to put them elsewhere.
+`back-*.log`). Set `MAYA_LOG_DIR` to put them elsewhere. The first start can take several minutes;
+give `check_ready.py --timeout 900` on slow disks (the default is 240 seconds).
 
 ## Sources
 

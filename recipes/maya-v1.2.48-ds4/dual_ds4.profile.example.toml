@@ -4,8 +4,9 @@
 [profiles.dual_ds4]
 desc = "Dual-GPU DeepSeek-V4.1-Flash-1214 Maya-XS (Maya v1.2.48, native TCP split)"
 mode = "single-model"
-kill_sessions_front = ["ai-head", "ds4", "glm53", "basalt", "mistral5"]
-kill_sessions_back = ["ai-worker", "ds4-back", "glm53-back", "rpc"]
+# Only sessions this profile starts; add others of your own only if you want them stopped.
+kill_sessions_front = ["ds4"]
+kill_sessions_back = ["ds4-back"]
 
 [[profiles.dual_ds4.steps]]
 host = "<BACK_NODE_HOST>"
@@ -25,4 +26,4 @@ model_id = "ds4-1214-maya-xs"
 base_url = "http://127.0.0.1:8080"
 context = 131072
 output = 16384
-vision = true
+vision = false

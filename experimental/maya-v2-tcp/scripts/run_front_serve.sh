@@ -17,13 +17,19 @@ DIALECT="${MAYA_DIALECT:-glm53}"
 HTTP_HOST="${MAYA_HTTP_HOST:-127.0.0.1}"
 HTTP_PORT="${MAYA_HTTP_PORT:-8080}"
 
+for arg in "$@"; do
+  case "$arg" in
+    --ho*|--api*) echo "ERROR: set MAYA_HTTP_HOST / MAYA_API_KEY instead of passing $arg" >&2; exit 1 ;;
+  esac
+done
+
 # maya_app serve ignores the MAYA_API_KEY variable, so the key must go on the command line (visible in `ps`).
 AUTH_ARGS=()
 case "$HTTP_HOST" in
   127.*|localhost|::1) ;;
   *)
-    if [ -z "${MAYA_API_KEY:-}" ] || [ "${#MAYA_API_KEY}" -lt 16 ]; then
-      echo "ERROR: refusing to listen on $HTTP_HOST without MAYA_API_KEY (16+ characters)" >&2
+    if ! [[ "${MAYA_API_KEY:-}" =~ ^[A-Za-z0-9._~+/=-]{16,}$ ]]; then
+      echo "ERROR: refusing to listen on $HTTP_HOST without MAYA_API_KEY (one key, 16+ characters)" >&2
       exit 1
     fi
     AUTH_ARGS=(--api-key "$MAYA_API_KEY")

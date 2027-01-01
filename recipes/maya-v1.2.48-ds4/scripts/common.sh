@@ -37,6 +37,26 @@ is_loopback() {
   esac
 }
 
+# The listen address and key come from the environment only, so the checks cannot be bypassed.
+reject_bind_args() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --ho*|--api*) die "pass the address and key as MAYA_HTTP_HOST / MAYA_API_KEY, not as $arg" ;;
+    esac
+  done
+}
+
+# The server splits MAYA_API_KEY on commas, so every part has to be long enough.
+require_strong_key() {
+  local key keys
+  [ -n "${MAYA_API_KEY:-}" ] || die "refusing to listen on $1 without MAYA_API_KEY"
+  IFS=',' read -r -a keys <<< "$MAYA_API_KEY"
+  for key in "${keys[@]}"; do
+    [[ "$key" =~ ^[A-Za-z0-9._~+/=-]{16,}$ ]] || die "refusing to listen on $1: every MAYA_API_KEY needs 16+ characters without spaces"
+  done
+}
+
 log_to_file() {
   local dir="${MAYA_LOG_DIR:-$MAYA_ROOT/logs}"
   mkdir -p "$dir"

@@ -27,8 +27,8 @@ local AI agent can reproduce them. Engines: Project Maya, Basalt, Strata.*
 | — | Basalt | 单卡 / 双卡 | 规划中 |
 | — | Strata | 单机 / 双机 | 规划中 |
 
-首个配方跑的是 DeepSeek-V4.1-Flash-1214（Maya-XS 量化）：128K 上下文、16K 输出、DSpark 草稿、看图。
-需要两台 Linux x86-64 电脑、每台约 285 GB NVMe 空间。
+首个配方跑的是 DeepSeek-V4.1-Flash-1214（Maya-XS 量化）：128K 上下文、16K 输出、DSpark 草稿。
+**纯文本**：该版本引擎的跨机链路不传图片。需要两台 Linux x86-64 电脑、每台约 285 GB NVMe 空间。
 
 新增配方的约定见 [recipes/README.md](recipes/README.md)。
 

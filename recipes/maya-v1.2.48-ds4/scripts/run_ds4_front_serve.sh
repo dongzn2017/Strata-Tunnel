@@ -9,9 +9,9 @@ export MAYA_HTTP_HOST="${MAYA_HTTP_HOST:-127.0.0.1}"
 export MAYA_HTTP_PORT="${MAYA_HTTP_PORT:-8080}"
 
 # The server reads MAYA_API_KEY from the environment, so the key never appears in `ps`.
+reject_bind_args "$@"
 if ! is_loopback "$MAYA_HTTP_HOST"; then
-  [ -n "${MAYA_API_KEY:-}" ] || die "refusing to listen on $MAYA_HTTP_HOST without MAYA_API_KEY"
-  [ "${#MAYA_API_KEY}" -ge 16 ] || die "MAYA_API_KEY must be at least 16 characters"
+  require_strong_key "$MAYA_HTTP_HOST"
   export MAYA_API_KEY
 fi
 

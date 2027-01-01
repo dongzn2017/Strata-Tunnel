@@ -27,6 +27,7 @@ steps in order. Report the output of each check. If a check fails, stop and say 
 git clone https://github.com/dongzn2017/Strata-Tunnel.git
 cd Strata-Tunnel/recipes/maya-v1.2.48-ds4
 cp config.example.env config.env
+chmod 600 config.env                                      # it may hold the API key
 nvidia-smi --query-gpu=compute_cap --format=csv,noheader   # 12.0 means CUDA_ARCH=120
 ```
 
@@ -74,9 +75,14 @@ Needs an SSH key login from the front node to the back node.
 BACK_SSH=<alias> BACK_MODEL_DIR=<absolute path on back> ./scripts/sync_to_back.sh
 ```
 
-Success: it prints `model_dir <BACK_MODEL_DIR>`. Use that same path as `MODEL_DIR` on the back node.
+Success: it prints `model_dir <BACK_MODEL_DIR>`. **On the back node**, set `MODEL_DIR` in
+`config.env` to that same path and load the file again.
 
 ## 6. Start (ask first)
+
+First check that port 19090 on the back node is firewalled to the front node only; it has no
+authentication ([rules](recipes/maya-v1.2.48-ds4/README.md#network-and-security)). If it is not, tell
+the user and let them decide before starting.
 
 Check both GPUs are free: `nvidia-smi --query-gpu=memory.used --format=csv,noheader` should be
 below 500 MiB. Then, in a terminal that stays open on each node:
@@ -94,8 +100,11 @@ Do not run these through a tool call that waits for the command to finish: they 
 python3 scripts/check_ready.py
 ```
 
-Success: `model:`, `text ok:`, `picture ok:`, `READY`. It waits up to 240 seconds. An open port
-alone is not success. If you set `MAYA_API_KEY`, load `config.env` so the check can use it.
+Success: `model: ds4-1214-maya-xs`, `text ok:`, `READY`. It waits up to 240 seconds; on a slow
+first start run it again with `--timeout 900`. An open port alone is not success. If you set
+`MAYA_API_KEY`, load `config.env` so the check can use it.
+
+This split is **text only**: the engine does not carry pictures across the two PCs.
 
 The endpoint is `http://127.0.0.1:8080/v1`, model `ds4-1214-maya-xs`, context 131072, output
 16384. From another PC:
@@ -116,7 +125,7 @@ Press Ctrl+C in the front terminal, then in the back terminal. Check both GPUs a
 | Launcher says `no binary` | Wrong `CUDA_ARCH` for this node, or the build did not run. |
 | Front exits: cannot connect | Back not listening, wrong `MAYA_BACK_IP`, or `MAYA_POOL_PEER` is not the front's address. |
 | Process vanishes during loading | Check `check_oomd.sh` and `journalctl -u systemd-oomd`. |
-| Picture request fails | `"$MAYA_ROOT/.venv/bin/python" -c 'import PIL, numpy'` |
+| A request with an image fails | Expected: this split is text only. |
 | Anything else | Read the newest file in `$MAYA_ROOT/logs/` on both nodes and quote the error. |
 
 More detail and network rules: [the recipe README](recipes/maya-v1.2.48-ds4/README.md).

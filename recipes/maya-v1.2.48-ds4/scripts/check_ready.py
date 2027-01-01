@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ready means: /v1/models lists a model AND one text request and one picture request succeed."""
+"""Ready means: the expected model is listed AND a real text request is answered correctly."""
 import argparse
 import base64
 import json
@@ -40,7 +40,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:%s" % os.environ.get("MAYA_HTTP_PORT", "8080"))
     parser.add_argument("--timeout", type=float, default=240, help="seconds for the whole check")
-    parser.add_argument("--no-vision", action="store_true", help="skip the picture request")
+    parser.add_argument("--model", default="ds4-1214-maya-xs", help="model id that must be listed")
+    parser.add_argument("--vision", action="store_true", help="also require a picture request to succeed")
     args = parser.parse_args()
     key = os.environ.get("MAYA_API_KEY", "").split(",")[0]
     deadline = time.monotonic() + args.timeout
@@ -52,7 +53,13 @@ def main() -> int:
     last = "no answer"
     while time.monotonic() < deadline and not model:
         try:
-            model = call(args.base, "/v1/models", key, None, min(10.0, left()))["data"][0]["id"]
+            listed = [entry["id"] for entry in call(args.base, "/v1/models", key, None, min(10.0, left()))["data"]]
+            if args.model in listed:
+                model = args.model
+            else:
+                print("NOT READY: %s serves %s, not %s (another server on this port?)"
+                      % (args.base, listed, args.model), file=sys.stderr)
+                return 1
         except urllib.error.HTTPError as error:
             if error.code == 401:
                 print("NOT READY: 401, set MAYA_API_KEY to the server's key", file=sys.stderr)
@@ -68,12 +75,12 @@ def main() -> int:
     print("model: " + model)
 
     picture = "data:image/png;base64," + base64.b64encode(red_square_png()).decode()
-    checks = [("text", "Reply with the single word: ready")]
-    if not args.no_vision:
+    checks = [("text", "What is 17 + 25? Answer with the number.", "42")]
+    if args.vision:
         checks.append(("picture", [{"type": "text", "text": "What color is this image? One word."},
-                                   {"type": "image_url", "image_url": {"url": picture}}]))
-    for name, content in checks:
-        body = {"model": model, "max_tokens": 256, "temperature": 0,
+                                   {"type": "image_url", "image_url": {"url": picture}}], "red"))
+    for name, content, expected in checks:
+        body = {"model": model, "max_tokens": 512, "temperature": 0,
                 "messages": [{"role": "user", "content": content}]}
         try:
             answer = answer_of(call(args.base, "/v1/chat/completions", key, body, left()))
@@ -83,8 +90,8 @@ def main() -> int:
         except (OSError, ValueError, LookupError) as error:
             print("NOT READY: %s request failed: %s" % (name, error), file=sys.stderr)
             return 1
-        if not answer:
-            print("NOT READY: %s request returned an empty answer" % name, file=sys.stderr)
+        if expected not in answer.lower():
+            print("NOT READY: %s request answered %r, expected %r" % (name, answer[-200:], expected), file=sys.stderr)
             return 1
         print("%s ok: %s" % (name, answer.replace("\n", " ")[-80:]))
     print("READY")

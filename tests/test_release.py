@@ -106,7 +106,7 @@ class TestRelease(unittest.TestCase):
             self.assertNotRegex(code, r"\b(nohup|setsid|disown)\b|(?m:&\s*$)", path.name)
             if "--host " in code:
                 self.assertIn('MAYA_HTTP_HOST:-127.0.0.1', code, path.name)
-                self.assertIn("without MAYA_API_KEY", code, path.name)
+                self.assertRegex(code, r"require_strong_key|without MAYA_API_KEY", path.name)
         for path in repo_files():
             if path.suffix in (".toml", ".env", ".md"):
                 self.assertNotRegex(path.read_text(encoding="utf-8"), r"MAYA_HTTP_HOST=[\"']?0\.0\.0\.0", path.name)
@@ -116,12 +116,16 @@ class TestRelease(unittest.TestCase):
         if not bash:
             self.skipTest("bash not available")
         env = {k: v for k, v in os.environ.items() if not k.startswith("MAYA_")}
-        env.update(MAYA_ROOT="/nonexistent", MODEL_DIR="/nonexistent", CUDA_ARCH="120", MAYA_HTTP_HOST="0.0.0.0")
-        for key in ("", "short"):
-            run = subprocess.run([bash, (RECIPE / "scripts/run_ds4_front_serve.sh").as_posix()],
-                                 env={**env, "MAYA_API_KEY": key}, capture_output=True, text=True, timeout=60)
+        env.update(MAYA_ROOT="/nonexistent", MODEL_DIR="/nonexistent", CUDA_ARCH="120")
+        lan = {**env, "MAYA_HTTP_HOST": "0.0.0.0"}
+        launcher = (RECIPE / "scripts/run_ds4_front_serve.sh").as_posix()
+        cases = [(lan, "", []), (lan, "short", []), (lan, "a" * 16 + ",b", []),
+                 (env, "", ["--host", "0.0.0.0"]), (env, "", ["--host=0.0.0.0"]), (env, "", ["--api-key", "x"])]
+        for environment, key, extra in cases:
+            run = subprocess.run([bash, launcher, *extra], env={**environment, "MAYA_API_KEY": key},
+                                 capture_output=True, text=True, timeout=60)
             self.assertNotEqual(run.returncode, 0)
-            self.assertIn("MAYA_API_KEY", run.stderr)
+            self.assertIn("MAYA_API_KEY", run.stderr, (key, extra))
 
     def test_json_and_toml_templates_parse(self):
         for path in repo_files():
@@ -188,30 +192,35 @@ class TestRelease(unittest.TestCase):
                         broken.append(f"{path.name}: {link}")
         self.assertEqual(broken, [])
 
-    def test_ready_check_needs_models_text_and_picture(self):
+    def test_ready_check_needs_expected_model_and_right_answers(self):
         script = RECIPE / "scripts" / "check_ready.py"
         server = (
             "import http.server, json, sys\n"
+            "mode = sys.argv[1]\n"
             "class H(http.server.BaseHTTPRequestHandler):\n"
             "    def reply(self, code, data):\n"
             "        body = json.dumps(data).encode(); self.send_response(code); self.end_headers(); self.wfile.write(body)\n"
-            "    def do_GET(self): self.reply(200, {'data': [{'id': 'fake'}]})\n"
+            "    def do_GET(self):\n"
+            "        self.reply(200, {'data': [{'id': 'other' if mode == 'othermodel' else 'ds4-1214-maya-xs'}]})\n"
             "    def do_POST(self):\n"
             "        body = self.rfile.read(int(self.headers['Content-Length'])).decode()\n"
-            "        if 'image_url' in body and sys.argv[1] == 'nopicture': return self.reply(400, {'error': 'no vision'})\n"
-            "        self.reply(200, {'choices': [{'message': {'content': 'ok'}}]})\n"
+            "        if 'image_url' in body and mode == 'textonly': return self.reply(400, {'error': 'no vision'})\n"
+            "        text = 'garbage' if mode == 'wrong' else ('red' if 'image_url' in body else '42')\n"
+            "        self.reply(200, {'choices': [{'message': {'content': text}}]})\n"
             "    def log_message(self, *a): pass\n"
             "s = http.server.HTTPServer(('127.0.0.1', 0), H)\n"
             "print(s.server_port, flush=True)\n"
             "s.serve_forever()\n"
         )
-        for mode, code in (("ok", 0), ("nopicture", 1)):
+        cases = [("ok", [], 0), ("ok", ["--vision"], 0), ("textonly", [], 0), ("textonly", ["--vision"], 1),
+                 ("wrong", [], 1), ("othermodel", [], 1)]
+        for mode, extra, code in cases:
             fake = subprocess.Popen([sys.executable, "-c", server, mode], stdout=subprocess.PIPE, text=True)
             try:
                 port = fake.stdout.readline().strip()
-                run = subprocess.run([sys.executable, str(script), "--base", f"http://127.0.0.1:{port}", "--timeout", "20"],
-                                     capture_output=True, text=True, timeout=60)
-                self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+                run = subprocess.run([sys.executable, str(script), "--base", f"http://127.0.0.1:{port}",
+                                      "--timeout", "20", *extra], capture_output=True, text=True, timeout=60)
+                self.assertEqual(run.returncode, code, (mode, extra, run.stdout + run.stderr))
                 self.assertEqual("READY" in run.stdout.split(), code == 0)
             finally:
                 fake.terminate()

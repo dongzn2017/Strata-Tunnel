@@ -3,8 +3,9 @@
 [profiles.dual_glm53]
 desc = "Experimental dual-PC GLM-5.3-Flash stage split (MayaEngine v2.0.0 TCP patch)"
 mode = "single-model"
-kill_sessions_front = ["ai-head", "llm", "basalt", "mistral5", "maya", "glm53"]
-kill_sessions_back = ["ai-worker", "rpc", "glm53-back"]
+# Only sessions this profile starts; add others of your own only if you want them stopped.
+kill_sessions_front = ["glm53"]
+kill_sessions_back = ["glm53-back"]
 
 [[profiles.dual_glm53.steps]]
 host = "<BACK_NODE_HOST>"

@@ -15,7 +15,7 @@ problem() { echo "PROBLEM: $*"; PROBLEMS=$((PROBLEMS + 1)); }
 
 [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ] || problem "needs Linux x86-64"
 
-for tool in nvidia-smi nvcc g++ cmake git curl python3 sha256sum tee; do
+for tool in nvidia-smi nvcc g++ cmake git curl python3 sha256sum tee ssh rsync; do
   command -v "$tool" >/dev/null 2>&1 || problem "missing command: $tool"
 done
 
@@ -34,8 +34,10 @@ echo "RAM: ${RAM_GB} GB"
 PARENT="$MODEL_DIR"
 while [ ! -d "$PARENT" ]; do PARENT="$(dirname "$PARENT")"; done
 FREE_GB="$(df -BG --output=avail "$PARENT" | tail -n1 | tr -dc '0-9')"
-echo "disk free at $PARENT: ${FREE_GB} GB"
-[ -d "$MODEL_DIR/maya-ds4" ] || [ "$FREE_GB" -ge 285 ] || problem "weights need about 285 GB free (on NVMe)"
+HAVE_GB=0
+[ ! -d "$MODEL_DIR" ] || HAVE_GB="$(du -s --apparent-size -BG "$MODEL_DIR" | cut -f1 | tr -dc '0-9')"
+echo "disk free at $PARENT: ${FREE_GB} GB, already in MODEL_DIR: ${HAVE_GB} GB"
+[ "$((FREE_GB + HAVE_GB))" -ge 285 ] || problem "weights and index need about 285 GB on NVMe"
 
 command -v cmake >/dev/null 2>&1 && cmake --version | head -n1
 command -v nvcc >/dev/null 2>&1 && nvcc --version | grep -i release || true
