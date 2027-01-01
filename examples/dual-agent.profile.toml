@@ -1,0 +1,64 @@
+[settings]
+port_wait_timeout_s = 240
+vram_safe_mib = 500
+
+# Two PCs, two endpoints, at most two agents: a primary on the front PC and a sub-agent on the back PC.
+# Usually written for you by agent/plan.py --write-profile. Fill every <...>.
+[profiles.dual_agent]
+desc = "Mistral 5 Nano on Basalt (primary) + Qwen4-35B-A3B on PolyStrata (sub-agent)"
+mode = "dual-agent"
+kill_sessions_front = ["basalt"]
+kill_sessions_back = ["qwen4-sub"]
+
+[[profiles.dual_agent.steps]]
+host = "local"
+session = "basalt"
+role = "primary"
+cmd = "exec \"$ST_REPO/recipes/basalt/scripts/run_basalt.sh\""
+wait_port = 8080
+
+[profiles.dual_agent.steps.env]
+ST_REPO = "<REPO>"
+BASALT_HOME = "<FRONT_HOME>/strata-deploy/basalt-v0.12.0"
+MODEL_PATH = "<FRONT_HOME>/strata-deploy/models/Mistral-5-Nano-Basalt/Mistral-5-Nano-Preview-MXFP4.basalt"
+BASALT_VRAM_RESERVE_MIB = "512"
+
+[[profiles.dual_agent.steps]]
+host = "<BACK_NODE_HOST>"
+session = "qwen4-sub"
+role = "subagent"
+cmd = "exec \"$ST_REPO/recipes/strata/scripts/run_strata.sh\""
+wait_port = 8081
+
+[profiles.dual_agent.steps.env]
+ST_REPO = "<REPO_ON_BACK>"
+STRATA_HOME = "<BACK_HOME>/strata-deploy/PolyStrata-v0.2.20-poly.14"
+STRATA_FAMILY = "qwen4"
+STRATA_MODEL = "UD-Q4_K_XL"
+STRATA_KV = "q8_0"
+STRATA_VRAM_RESERVE_MIB = "768"
+
+[[profiles.dual_agent.endpoints]]
+role = "primary"
+model_id = "mistral-5-nano"
+base_url = "http://127.0.0.1:8080"
+context = 131072
+output = 16384
+vision = false
+thinking_budget = 4096
+
+[[profiles.dual_agent.endpoints]]
+role = "subagent"
+model_id = "qwen4-35b-a3b"
+base_url = "http://127.0.0.1:8081"
+context = 131072
+output = 16384
+vision = false
+thinking_budget = 4096
+
+# The sub-agent listens on the back PC's loopback; bring its port to the front PC with:
+#   ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 <BACK_NODE_HOST>
+[[profiles.dual_agent.tunnels]]
+host = "<BACK_NODE_HOST>"
+remote = 8081
+local = 8081

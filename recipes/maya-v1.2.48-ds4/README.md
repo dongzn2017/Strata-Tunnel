@@ -1,7 +1,8 @@
 # Maya v1.2.48 dual-GPU DS4-1214 (Maya-XS)
 
 One model, DeepSeek-V4.1-Flash-1214, split layer-wise across two PCs over Maya's native TCP link:
-128K context, 16K output and DSpark drafting. **Text only**, see below.
+128K context, 16K output, 4K thinking budget and DSpark drafting. **Text only**, see below.
+Catalog id `maya-ds4-dual`.
 
 Step-by-step commands with success criteria are in [AGENT_DEPLOY.md](../../AGENT_DEPLOY.md).
 
@@ -9,8 +10,9 @@ Step-by-step commands with success criteria are in [AGENT_DEPLOY.md](../../AGENT
 
 In `v1.2.48` the cross-PC link does not carry pictures: with `MAYA_MIXED_FRONT` (set by these
 scripts) a request with an image is answered with `pictures are not read with two GPUs`. The
-weights and the index still include the vision tower. `scripts/check_ready.py --vision` tests it if
-a later engine version adds support.
+weights and the index still include the vision tower. Keep `vision = false` in `profile.toml`: the
+front launcher refuses `vision = true`. `scripts/check_ready.py --vision` tests pictures if a later
+engine version adds support.
 
 ## Hardware this was run on
 
@@ -21,8 +23,7 @@ a later engine version adds support.
 | Disk | about 285 GB free NVMe | about 285 GB free NVMe |
 | Holds | layers `0:24`, HTTP API | layers `25:39`, output head, all DSpark experts |
 
-Linux x86-64, CUDA 12.x or newer (Blackwell needs 12.8+), CMake 3.24+, g++, Python 3.12+ with `venv`
-(the pinned `numpy` has no build for older versions).
+Linux x86-64, CUDA 12.x or newer (Blackwell needs 12.8+), CMake 3.24+, g++, Python 3.10+ with `venv`.
 A direct wired link between the nodes is strongly preferred.
 
 The operator reported about 16–24 tok/s decode on this hardware with the original launch scripts.
@@ -32,8 +33,8 @@ The scripts here are a cleaned-up version of those and still need a fresh run on
 
 | File | Purpose |
 | --- | --- |
-| `config.example.env` | Copy to `config.env` on each node |
-| `requirements.txt` | Pinned Python packages for `.venv` |
+| `config.example.env` | Copy to `config.env` on each node (manual launches without a profile) |
+| `requirements.txt` | Python packages for `.venv`, including `jsonschema` for structured output |
 | `weights.sha256` | SHA-256 of all nine weight files at the pinned Hugging Face revision |
 | `scripts/preflight.sh` | Read-only hardware and toolchain check |
 | `scripts/build_maya_ds4.sh` | Clone v1.2.48, build `maya-ds4` for `CUDA_ARCH`, create the venv |
@@ -43,7 +44,25 @@ The scripts here are a cleaned-up version of those and still need a fresh run on
 | `scripts/run_ds4_back.sh`, `scripts/run_ds4_front_serve.sh` | Foreground `exec` launchers |
 | `scripts/check_ready.py` | Expected model listed, then a text request with a checked answer |
 | `ds4_front.example.json` | Template the front launcher renders to `$MAYA_ROOT/ds4_front.json` |
-| `dual_ds4.profile.example.toml` | Example for an external session manager |
+| `dual_ds4.profile.example.toml` | `profile.toml` example ([contract](../../PROFILE_SPEC.md)) |
+
+## Tuning playbook
+
+Change one knob at a time, in `profile.toml` only (`context`, `output` and `thinking_budget` on the
+endpoint, the rest in the step `env` tables). The start values are conservative for 12 GB cards.
+
+| Knob | Start (front / back) | Direction and cost | Turned too far when |
+| --- | --- | --- | --- |
+| `context` | 131072 (floor 65536) | longer history; more KV, fewer experts in VRAM | out of memory at load, slower decode |
+| `thinking_budget` | 4096 | longer reasoning before the answer | answers cut off by `output`, long wait for the first word |
+| `MAYA_SSD_CACHE` | 44 / 22 GB | more experts in RAM, fewer SSD reads | `free -h` near zero, swap (`vmstat 1` si/so), process killed |
+| `MAYA_SPLIT` (both steps) | 25 | higher puts more layers on the front card | that card runs out of VRAM at load |
+| `MAYA_DS4_RESIDENT_SKIP_W`, `MAYA_DS4_DISK_SKIP_W` | 0.04 / 0.08 | higher skips more low-weight experts: faster, less exact; 0 is off | worse answers on the same prompts |
+| `MAYA_DS4_SKIP_KEEP_MIN` | 4 | experts always kept when skipping; lower is faster | worse answers |
+| `MAYA_DSPARK` (both steps) | `on` | drafting; `off` saves memory | decode is not faster with it on |
+
+Watch: `logs/front-*.log` and `back-*.log`, `nvidia-smi`, `free -h`, `vmstat 1`, and tokens per
+second in the responses.
 
 ## Network and security
 

@@ -5,7 +5,7 @@ set -euo pipefail
 
 need_env MAYA_ROOT CUDA_ARCH
 need_cmd git cmake nvcc g++ python3
-python_ok python3 || die "needs Python 3.12 or newer"
+python_ok python3 || die "needs Python 3.10 or newer"
 BUILD_DIR="$(build_dir)"
 REPO_URL="${MAYA_REPO_URL:-https://github.com/mw00/project-maya.git}"
 
@@ -27,7 +27,7 @@ cmake --build "$BUILD_DIR" --target maya-ds4 -j "${JOBS:-$(nproc)}"
 
 python3 -m venv "$MAYA_ROOT/.venv"
 "$MAYA_ROOT/.venv/bin/python" -m pip install --quiet -r "$RECIPE_DIR/requirements.txt"
-"$MAYA_ROOT/.venv/bin/python" -c 'import jinja2, regex, numpy, PIL'
+"$MAYA_ROOT/.venv/bin/python" -c 'import jinja2, regex, numpy, PIL, jsonschema'
 
 "$BUILD_DIR/maya-ds4" --version || true
 echo "DONE: $BUILD_DIR/maya-ds4 and $MAYA_ROOT/.venv"

@@ -5,20 +5,25 @@ set -euo pipefail
 
 need_env MAYA_ROOT MODEL_DIR CUDA_ARCH
 export MAYA_ROOT MODEL_DIR
-export MAYA_HTTP_HOST="${MAYA_HTTP_HOST:-127.0.0.1}"
-export MAYA_HTTP_PORT="${MAYA_HTTP_PORT:-8080}"
+# Profile values (ST_*, injected by agent/profiles.py) win over config.env and the defaults here.
+export MAYA_HTTP_HOST="${ST_HOST:-${MAYA_HTTP_HOST:-127.0.0.1}}"
+export MAYA_HTTP_PORT="${ST_PORT:-${MAYA_HTTP_PORT:-8080}}"
+[ "${ST_VISION:-off}" != on ] || die "set vision = false: under MAYA_MIXED_FRONT the engine answers 'pictures are not read with two GPUs'"
 
 # The server reads MAYA_API_KEY from the environment, so the key never appears in `ps`.
 reject_bind_args "$@"
 if ! is_loopback "$MAYA_HTTP_HOST"; then
-  require_strong_key "$MAYA_HTTP_HOST"
+  require_strong_key MAYA_API_KEY "$MAYA_HTTP_HOST"
   export MAYA_API_KEY
 fi
 
 export MAYA_DS4_BIN="${MAYA_DS4_BIN:-$(build_dir)/maya-ds4}"
 export LD_LIBRARY_PATH="${MAYA_CUDA_LIB_DIR:-${LD_LIBRARY_PATH:-}}"
 export MAYA_PART_PORT="${MAYA_PART_PORT:-19090}"
-export MAYA_MAX_CONTEXT="${MAYA_MAX_CONTEXT:-131072}"
+export MAYA_MAX_CONTEXT="${ST_CONTEXT:-${MAYA_MAX_CONTEXT:-131072}}"
+export MAYA_THINKING_BUDGET="${ST_THINKING_BUDGET:-${MAYA_THINKING_BUDGET:-4096}}"
+export MAYA_MODEL_NAME="${ST_MODEL_ID:-ds4-1214-maya-xs}"
+MAYA_MAX_OUTPUT="${ST_MAX_OUTPUT:-${MAYA_MAX_OUTPUT:-16384}}"
 export MAYA_SSD_CACHE="${MAYA_SSD_CACHE:-44}"
 export MAYA_DSPARK="${MAYA_DSPARK:-on}"
 export MAYA_SPLIT="${MAYA_SPLIT:-25}"
@@ -33,7 +38,7 @@ PY="$(python_bin)"
 [ -x "$MAYA_DS4_BIN" ] || die "no binary at $MAYA_DS4_BIN; run build_maya_ds4.sh with this node's CUDA_ARCH"
 [ -f "$MODEL_DIR/maya-ds4/ds4.txt" ] || die "no model index; run pack_model.sh first"
 # The engine imports these only when a picture arrives, so check before serving.
-"$PY" -c 'import jinja2, regex, numpy, PIL' || die "run: $PY -m pip install -r $RECIPE_DIR/requirements.txt"
+"$PY" -c 'import jinja2, regex, numpy, PIL, jsonschema' || die "run: $PY -m pip install -r $RECIPE_DIR/requirements.txt"
 
 if [ -z "${DS4_SERVE_CONFIG:-}" ]; then
   need_env MAYA_BACK_IP
@@ -41,6 +46,8 @@ if [ -z "${DS4_SERVE_CONFIG:-}" ]; then
   DS4_SERVE_CONFIG="$MAYA_ROOT/ds4_front.json"
   "$PY" "$RECIPE_DIR/scripts/render_config.py" "$RECIPE_DIR/ds4_front.example.json" "$DS4_SERVE_CONFIG"
 fi
+# The default output length has no serve flag; the server reads it from this file beside the config.
+"$PY" "$COMMON_DIR/merge_json.py" "${DS4_SERVE_CONFIG%.json}.shared-settings.json" "max_tokens:int=$MAYA_MAX_OUTPUT"
 
 "$RECIPE_DIR/scripts/check_oomd.sh"
 log_to_file front

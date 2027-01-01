@@ -4,76 +4,96 @@
   <img src="assets/strata-tunnel-logo.png" alt="Strata-Tunnel" width="180" />
 </p>
 
-**面向消费级单机 / 双机的本地大模型部署配方库，也是一份本地 AI 读得懂、照着能复现的部署 Skill。**
-覆盖目标是三大主力引擎：Project Maya、Basalt、Strata。
+**面向消费级单机 / 双机、覆盖 Basalt、Strata / PolyStrata、Project Maya 三大引擎的轻量部署配方库，
+本质上是一份写给本地 AI 看的确定性复现 Skill。**
 
-*A small library of local-LLM deployment recipes for consumer PCs (one or two), written so that a
-local AI agent can reproduce them. Engines: Project Maya, Basalt, Strata.*
+*Deployment recipes for local LLMs on one or two consumer PCs (Basalt, Strata / PolyStrata, Project
+Maya), written so that a local AI agent can reproduce them.*
 
-## 这里有什么，没有什么
+## 流程
 
-| 本仓库提供 | 交给外部工具（如 Cockpit） |
-| --- | --- |
-| 硬件预检 | 多机调度与模型切换 |
-| 前台 `exec` 启动脚本 | `tmux` 后台托管、开机自启 |
-| 固定版本与校验值的配方 | 监控界面 |
-| 排错表和给 AI 的操作步骤 | 会话清理与显存回收 |
+```mermaid
+flowchart LR
+  A[探测硬件<br/>probe.py] --> B[推荐引擎与模型<br/>plan.py]
+  B --> C[写 profile.toml]
+  C --> D[带校验下载<br/>stage.py]
+  D --> E[前台启动<br/>profiles.py exec]
+  E --> F[核对 /v1/models<br/>profiles.py verify]
+```
 
-## 配方
-
-| 配方 | 引擎 | 拓扑 | 状态 |
-| --- | --- | --- | --- |
-| [maya-v1.2.48-ds4](recipes/maya-v1.2.48-ds4/README.md) | Project Maya v1.2.48 | 双机 12 GB + 12 GB 显存，64 GB + 32 GB 内存 | 首个主力配方 |
-| — | Basalt | 单卡 / 双卡 | 规划中 |
-| — | Strata | 单机 / 双机 | 规划中 |
-
-首个配方跑的是 DeepSeek-V4.1-Flash-1214（Maya-XS 量化）：128K 上下文、16K 输出、DSpark 草稿。
-**纯文本**：该版本引擎的跨机链路不传图片。需要两台 Linux x86-64 电脑、每台约 285 GB NVMe 空间。
-
-新增配方的约定见 [recipes/README.md](recipes/README.md)。
-
-## 怎么用
-
-**让本地 AI 来做**：克隆仓库，对你的 AI 助手说：
-
-> 请阅读 AGENT_DEPLOY.md，按步骤帮我部署。下载、安装和启停服务前先问我。
-
-**自己动手**：按 [AGENT_DEPLOY.md](AGENT_DEPLOY.md) 的步骤执行，人照着做同样可以。
+让本地 AI 来做：克隆仓库后对它说“请阅读 AGENT_DEPLOY.md，按步骤帮我部署。下载、安装和启停服务前先问我。”
+自己动手也照同一份 [AGENT_DEPLOY.md](AGENT_DEPLOY.md)。
 
 ```bash
 git clone https://github.com/dongzn2017/Strata-Tunnel.git
-cd Strata-Tunnel/recipes/maya-v1.2.48-ds4
-cp config.example.env config.env      # 每台机器各改一份
-set -a; . ./config.env; set +a
-./scripts/preflight.sh front          # 另一台用 back；只读检查
+cd Strata-Tunnel
+python3 agent/probe.py --out .sidecar/front.json          # 只读
+python3 agent/plan.py --probe .sidecar/front.json         # 只给建议，不下载不启动
 ```
+
+## 引擎 × 拓扑 × 模型
+
+| 引擎 | 拓扑 | 固定版本 | 模型 | 配方 |
+| --- | --- | --- | --- | --- |
+| Basalt | 单机，主卡须为 Blackwell（12 GB+） | v0.12.0 | Qwen4-35B-A3B、Mistral 5 Nano、Hy4.1-Flash | [basalt](recipes/basalt/README.md) |
+| PolyStrata | 单机 | v0.2.20-poly.14 | Qwen4-35B-A3B（含 3060 子 Agent） | [strata](recipes/strata/README.md) |
+| Strata | 单机 | v0.2.47 | Mistral 5 Nano、Muse-Glimmer-1.5-30B | [strata](recipes/strata/README.md) |
+| llama.cpp RPC | 双机 | b13800 | Muse-Glimmer-1.5-30B、Agent-Venus-125B | [rpc-llamacpp](recipes/strata/rpc-llamacpp/README.md) |
+| MayaEngine | 单机 | v2.0.0 | Mistral 5 Nano、Hy4.1-Flash | [maya-v2.0.0-single](recipes/maya-v2.0.0-single/README.md) |
+| Project Maya | 双机原生 TCP | v1.2.48（锁定） | 仅 DeepSeek-V4.1-Flash-1214（Maya-XS） | [maya-v1.2.48-ds4](recipes/maya-v1.2.48-ds4/README.md) |
+
+Strata 和 PolyStrata **不能**把一个模型切到两台机器上，所以“双机 RPC”用的是上游 llama.cpp。
+
+另支持**双 Agent**：两台机器各跑一个模型、两个端口，最多 2 个（例如主机 Mistral 主 Agent + 3060 上的
+Qwen4 子 Agent）。
+
+### 验证程度
+
+| 状态 | 范围 |
+| --- | --- |
+| 参数来自本项目早期版本的真机记录 | DS4 双机；PolyStrata Qwen4（3060）；Basalt Qwen4（当时是 v0.10.0） |
+| 只对照上游源码和文档，**没有真机运行过** | 其余组合，文中标 `TODO(verify-on-host)` |
+
+整理后的启动脚本本身都还没有在真机上跑过。
+
+## 统一底线
+
+上下文 ≥64K（内存充裕时 128K / 256K）、最大输出 ≥16K、思考预算 ≥4K；首次启动用保守参数，跑通后再按各配方的
+调优手册逐项加码。视觉默认关闭。
+
+## profile.toml
+
+运行配置只有这一个来源。本仓库写初版并提供无状态前台脚本；tmux、停止、显存回收、监控和调参交给中控（如
+Cockpit）或你自己。字段、注入规则和真值校验见 [PROFILE_SPEC.md](PROFILE_SPEC.md)；示例：
+[单模型](recipes/maya-v1.2.48-ds4/dual_ds4.profile.example.toml)、[双 Agent](examples/dual-agent.profile.toml)。
 
 ## 安全默认
 
-- 服务默认只监听 `127.0.0.1`。监听局域网必须设置 `MAYA_API_KEY`，否则拒绝启动。
-- 双机链路端口 19090 没有认证和加密，必须用防火墙限定为只放行前端节点。
-- 下载的权重逐个校验 SHA-256，引擎固定到 commit。
-
-规则示例见[配方的网络与安全一节](recipes/maya-v1.2.48-ds4/README.md#network-and-security)。
+- 服务默认只监听 `127.0.0.1`；监听局域网必须带密钥，否则拒绝启动（MayaEngine v2.0.0 只允许回环）。
+- 双机链路（Maya 的 19090、llama.cpp RPC 的 50052）没有认证和加密，必须用防火墙限定为只放行前端机器。
+- 引擎固定到版本和 commit；本仓库下载的文件逐个校验 SHA-256，Strata / PolyStrata 的权重由其上游安装器校验。
 
 ## 目录
 
 ```text
 Strata-Tunnel/
-├── AGENT_DEPLOY.md          给本地 AI 的逐步部署指南
-├── AGENTS.md                指向 AGENT_DEPLOY.md
-├── recipes/                 维护中的配方
-├── experimental/            不再维护的实验（MayaEngine v2.0.0 TCP 补丁）
-├── licenses/                历史版本涉及的第三方许可证
-└── tests/                   静态检查
+├── AGENT_DEPLOY.md     给本地 AI 的逐步部署指南（Skill 入口）
+├── PROFILE_SPEC.md     profile.toml 契约
+├── agent/              probe / plan / stage / profiles，只用标准库
+├── catalog/            引擎版本、模型、权重校验值和内存门槛
+├── recipes/            各引擎配方
+├── examples/           profile 示例
+├── experimental/       不用于生产的实验存档（MayaEngine v2.0.0 TCP 补丁）
+├── licenses/           历史版本涉及的第三方许可证
+└── tests/              静态检查和决策逻辑测试
 ```
 
 ## 历史
 
-项目最早是 Strata / Project Maya 的跨机推理隧道（C++ 共享内存桥接、针对锁定版本 Strata 的补丁、
-Windows 与 Linux 混合启动脚本）。那套代码保留在
-[`v1.0.0` 标签](https://github.com/dongzn2017/Strata-Tunnel/tree/v1.0.0)，不再维护，也不在当前分支里。
-v2.0.0 的引擎选型工具同样已移除，见提交历史。
+项目最早是 Strata / Project Maya 的跨机推理隧道（C++ 共享内存桥接、针对锁定版本 Strata 的补丁、Windows 与
+Linux 混合启动脚本）。那套代码保留在
+[`v1.0.0` 标签](https://github.com/dongzn2017/Strata-Tunnel/tree/v1.0.0)，不再维护。
+此后版本里的进程托管、切换和监控工具不在当前分支；探测、规划和校验下载按现在的矩阵重写。
 
 ## 自检
 
@@ -81,7 +101,7 @@ v2.0.0 的引擎选型工具同样已移除，见提交历史。
 python -m unittest discover -s tests -v
 ```
 
-只做静态检查，不连接任何机器。需要 Python 3.11+。
+不连接任何机器。测试需要 Python 3.11+；`agent/profiles.py` 在 3.10 上需要 `tomli`。
 
 ## 许可证
 

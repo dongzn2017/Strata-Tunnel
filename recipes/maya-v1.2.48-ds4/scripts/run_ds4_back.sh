@@ -27,7 +27,7 @@ exec "$BIN" \
   --pack "$PACK" \
   --part-serve "${MAYA_PART_PORT:-19090}" \
   --part-from "${MAYA_SPLIT:-25}" \
-  --max-context "${MAYA_MAX_CONTEXT:-131072}" \
+  --max-context "${ST_CONTEXT:-${MAYA_MAX_CONTEXT:-131072}}" \
   --ssd-cache "${MAYA_SSD_CACHE:-22}" \
   --mmap-experts on \
   --threads on \

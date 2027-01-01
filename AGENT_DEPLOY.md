@@ -1,131 +1,177 @@
+---
+name: strata-tunnel-deploy
+description: Deploy and tune a local LLM server on one or two consumer PCs with this repository - probe the hardware, pick engine and model, download with verification, write profile.toml and run it in the foreground. Use when asked to set up, start, check or tune a local model with Strata-Tunnel.
+---
+
 # Deployment guide for a local AI agent
 
-You are deploying the `maya-v1.2.48-ds4` recipe: one model split over two Linux PCs. Follow the
-steps in order. Report the output of each check. If a check fails, stop and say what failed.
+Follow the steps in order, from the repository root. Report the output of each check. If a check
+fails, stop and say what failed.
 
 ## Rules
 
-- **Ask before**: downloading weights, installing system packages, changing systemd or the
-  firewall, starting or stopping any model server, and opening a port beyond `127.0.0.1`.
+- **Ask before**: downloading engines or weights, installing system packages, changing systemd or
+  the firewall, starting or stopping any model server, and opening a port beyond `127.0.0.1`.
 - Never kill a process or a tmux session you did not start, even if it holds the GPU or the port.
   Tell the user what is using it instead.
-- Never print or commit `MAYA_API_KEY`, and never commit `config.env`.
-- Run commands on the node named in the step. `cd` to `recipes/maya-v1.2.48-ds4` first.
-- This repository does not manage sessions. Launchers stay in the foreground; if the user wants
-  them in the background, the user's own tool (tmux, Cockpit, systemd) does that.
+- Never print or commit an API key, and never commit `profile.toml` or `config.env`.
+- `profile.toml` is the only place to change settings ([contract](PROFILE_SPEC.md)).
+- Launchers stay in the foreground. If the user wants them in the background, the user's own tool
+  (tmux, Cockpit, systemd) does that.
+- `TODO(verify-on-host)` marks something that has never been run. Tell the user before relying on it.
 
-## 0. Collect facts (ask the user)
+## Floor
 
-1. Which machine is the front node (64 GB RAM) and which is the back node (32 GB RAM)?
-2. The IP address each node uses on the link between them.
-3. Where to put the engine (`MAYA_ROOT`) and the model (`MODEL_DIR`), on NVMe.
-4. Is anything already running on either GPU?
+Context at least **64K** (128K or 256K when memory allows), output at least **16K**, thinking budget
+at least **4K**. Start conservative so the first launch works, then tune.
+`profiles.py check` enforces the floor.
 
-## 1. Configure — both nodes
-
-```bash
-git clone https://github.com/dongzn2017/Strata-Tunnel.git
-cd Strata-Tunnel/recipes/maya-v1.2.48-ds4
-cp config.example.env config.env
-chmod 600 config.env                                      # it may hold the API key
-nvidia-smi --query-gpu=compute_cap --format=csv,noheader   # 12.0 means CUDA_ARCH=120
-```
-
-Edit `config.env`, then load it in **every new shell** before any script:
+## 1. Probe (read only)
 
 ```bash
-set -a; . ./config.env; set +a
+python3 agent/probe.py --out .sidecar/front.json
+# a second PC: run it from here over SSH (or run it there with --name <alias> and copy the file)
+ssh <alias> python3 - --name <alias> < agent/probe.py > .sidecar/back.json
 ```
 
-## 2. Preflight — read only
+On Python 3.10 (Ubuntu 22.04), `agent/profiles.py` also needs `python3-tomli` on each machine that
+uses it.
+
+## 2. Plan
 
 ```bash
-./scripts/preflight.sh front     # on the front node
-./scripts/preflight.sh back      # on the back node
+python3 agent/plan.py --probe .sidecar/front.json                              # one PC
+python3 agent/plan.py --probe .sidecar/front.json --probe .sidecar/back.json   # two PCs
 ```
 
-Success: last line `PREFLIGHT OK`. Each `PROBLEM:` line must be resolved first. If
-`systemd-oomd` is active, explain why it matters and ask before disabling it.
+Show the user the `plans` (the first is recommended) with their `warnings`, and why the others were
+`rejected`. Ask which one to use.
 
-## 3. Build — both nodes (ask first)
+| Plan id | Recipe |
+| --- | --- |
+| `basalt-*` | [recipes/basalt](recipes/basalt/README.md) |
+| `polystrata-*`, `strata-*` | [recipes/strata](recipes/strata/README.md) |
+| `llamacpp-rpc-*` | [recipes/strata/rpc-llamacpp](recipes/strata/rpc-llamacpp/README.md) |
+| `maya2-*` | [recipes/maya-v2.0.0-single](recipes/maya-v2.0.0-single/README.md) |
+| `maya-ds4-dual` | [recipes/maya-v1.2.48-ds4](recipes/maya-v1.2.48-ds4/README.md) |
+| `dual-agent:<primary>+<subagent>` | the two recipes of those ids |
+
+Read that recipe's README now: it lists what the machine needs and what has not been tested.
+
+## 3. Write the profile
 
 ```bash
-./scripts/build_maya_ds4.sh
+python3 agent/plan.py --probe .sidecar/front.json [--probe .sidecar/back.json] \
+    --pick <plan-id> --write-profile profile.toml
 ```
 
-Success: `DONE: <build dir>/maya-ds4 and <MAYA_ROOT>/.venv`. The build directory is
-`$MAYA_ROOT/build-sm$CUDA_ARCH`.
-
-## 4. Weights — front node (ask first, about 265 GB)
+Ask the user for every `<...>` listed under `to_fill` (the addresses of the link between the PCs,
+and paths on the back PC), edit `profile.toml`, then:
 
 ```bash
-./scripts/download_weights.sh
-./scripts/pack_model.sh
+python3 agent/profiles.py check profile.toml
 ```
 
-Success: `DONE: weights verified`, then `DONE: <MODEL_DIR>/maya-ds4`. The download resumes; run it
-again after an interruption. A SHA-256 mismatch means delete the `.part` file and retry. Never
-skip verification.
+With two PCs, copy `profile.toml` to the back PC and check that `ST_REPO` there is right.
 
-## 5. Copy to the back node — front node
-
-Needs an SSH key login from the front node to the back node.
+## 4. Download (ask first, and say the size)
 
 ```bash
-BACK_SSH=<alias> BACK_MODEL_DIR=<absolute path on back> ./scripts/sync_to_back.sh
+python3 agent/stage.py <choice-id> --dry-run
+python3 agent/stage.py <choice-id>
 ```
 
-Success: it prints `model_dir <BACK_MODEL_DIR>`. **On the back node**, set `MODEL_DIR` in
-`config.env` to that same path and load the file again.
+For `dual-agent:<primary>+<subagent>`, run it with `<primary>` on the front PC and with `<subagent>`
+on the back PC. Downloads resume; a SHA-256 mismatch stops with an error. Never skip verification.
+The default destination `~/strata-deploy` matches the paths in the profile; with `--dest`, change
+them there. For Strata, PolyStrata and DS4 there is little or nothing to stage: their scripts in
+step 5 download the weights.
+
+## 5. Set up or build (ask first)
+
+Load the step's values first, on the machine that runs the step (`N` counts from 0 in the profile):
+
+```bash
+eval "$(python3 agent/profiles.py env profile.toml --step N)"
+```
+
+| Recipe | Then run |
+| --- | --- |
+| basalt | `recipes/basalt/scripts/setup_basalt.sh` |
+| strata | `recipes/strata/scripts/setup_strata.sh` (also downloads the model) |
+| rpc-llamacpp | `recipes/strata/rpc-llamacpp/scripts/build_llamacpp.sh`, on both PCs |
+| maya v2.0.0 | `recipes/maya-v2.0.0-single/scripts/install_maya.sh` |
+| DS4 | see below |
+
+**DS4**, in `recipes/maya-v1.2.48-ds4/`: `scripts/preflight.sh front` and `back` (last line
+`PREFLIGHT OK`), `scripts/build_maya_ds4.sh` on both PCs, then on the front PC
+`scripts/download_weights.sh` (about 265 GB), `scripts/pack_model.sh`, and
+`BACK_SSH=<alias> BACK_MODEL_DIR=<MODEL_DIR of the back step> scripts/sync_to_back.sh`.
+Before starting, make sure port 19090 on the back PC is firewalled to the front PC only
+([rules](recipes/maya-v1.2.48-ds4/README.md#network-and-security)).
 
 ## 6. Start (ask first)
 
-First check that port 19090 on the back node is firewalled to the front node only; it has no
-authentication ([rules](recipes/maya-v1.2.48-ds4/README.md#network-and-security)). If it is not, tell
-the user and let them decide before starting.
-
-Check both GPUs are free: `nvidia-smi --query-gpu=memory.used --format=csv,noheader` should be
-below 500 MiB. Then, in a terminal that stays open on each node:
+Check the GPUs are free (`nvidia-smi --query-gpu=memory.used --format=csv,noheader` below 500 MiB).
+Start the steps in the order of the profile, each in a terminal that stays open on its `host`, and
+wait for its `wait_port` before the next:
 
 ```bash
-./scripts/run_ds4_back.sh            # back node first; wait until it listens on 19090
-./scripts/run_ds4_front_serve.sh     # then the front node
+python3 agent/profiles.py exec profile.toml --step 0
 ```
 
-Do not run these through a tool call that waits for the command to finish: they never exit.
+Do not run this through a tool call that waits for the command to finish: it never exits.
+For a dual-agent profile, then open the tunnel listed in it:
+`ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 <back-alias>`.
 
-## 7. Verify — front node, second terminal
+## 7. Verify
 
 ```bash
-python3 scripts/check_ready.py
+python3 agent/profiles.py verify profile.toml
 ```
 
-Success: `model: ds4-1214-maya-xs`, `text ok:`, `READY`. It waits up to 240 seconds; on a slow
-first start run it again with `--timeout 900`. An open port alone is not success. If you set
-`MAYA_API_KEY`, load `config.env` so the check can use it.
-
-This split is **text only**: the engine does not carry pictures across the two PCs.
-
-The endpoint is `http://127.0.0.1:8080/v1`, model `ds4-1214-maya-xs`, context 131072, output
-16384. From another PC:
+Every `model_id` and `context` must be `OK`. `Unverified` (MayaEngine v2.0.0) is not a pass: say so.
+Then send one real request to each endpoint and check the answer:
 
 ```bash
-ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 <front-node-ssh-alias>
+curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model": "<model_id>", "messages": [{"role": "user", "content": "What is 17+25?"}], "max_tokens": 16384}'
 ```
 
-## 8. Stop
+For DS4, `python3 recipes/maya-v1.2.48-ds4/scripts/check_ready.py` does the same and must print
+`READY`. An open port alone is not success.
 
-Press Ctrl+C in the front terminal, then in the back terminal. Check both GPUs are back under
-500 MiB.
+## 8. Tune
+
+Edit `profile.toml`, stop that step, start it again, verify again. Change one knob at a time. Each
+recipe README has its own table; the common knobs:
+
+| Knob | Turning it up | Costs | Turned too far when |
+| --- | --- | --- | --- |
+| `context` | longer history | KV memory, fewer experts on the GPU | load fails with out of memory, or decode slows |
+| `thinking_budget` | longer reasoning | time to first answer, output room | answers cut off, long silent start |
+| SSD expert cache (`MAYA_SSD_CACHE`) | fewer SSD reads | RAM | `free -h` near zero, swapping, process killed |
+| split point (`MAYA_SPLIT`, `LLAMA_TENSOR_SPLIT`) | more work on that GPU | its VRAM | that card is full while the other is not |
+| KV quantisation (`*_KV`) | fewer bits save VRAM | precision | worse answers in long sessions |
+| tail skip (`MAYA_DS4_*_SKIP_W`) | faster decode | exactness | worse answers on the same prompts |
+| threads / batch (`STRATA_THREADS`, `LLAMA_BATCH`) | faster CPU or prompt work | contention, VRAM | lower tok/s, out of memory |
+
+Metrics to read: tokens per second, `nvidia-smi` memory on every GPU, `free -h`, `vmstat 1` (si/so),
+and the engine's log.
+
+## 9. Stop
+
+Press Ctrl+C in the terminals, front first. Check the GPUs are back under 500 MiB.
 
 ## When something fails
 
 | Symptom | Do this |
 | --- | --- |
-| Launcher says `no binary` | Wrong `CUDA_ARCH` for this node, or the build did not run. |
-| Front exits: cannot connect | Back not listening, wrong `MAYA_BACK_IP`, or `MAYA_POOL_PEER` is not the front's address. |
-| Process vanishes during loading | Check `check_oomd.sh` and `journalctl -u systemd-oomd`. |
-| A request with an image fails | Expected: this split is text only. |
-| Anything else | Read the newest file in `$MAYA_ROOT/logs/` on both nodes and quote the error. |
-
-More detail and network rules: [the recipe README](recipes/maya-v1.2.48-ds4/README.md).
+| `set <NAME>` | The step env in the profile lacks it; compare with the [examples](PROFILE_SPEC.md). |
+| `no ... binary` or `no model` | Step 4 or 5 did not run on this machine. |
+| Out of memory at load | Lower `context` (not below 65536), raise the VRAM reserve, check no other process holds the GPU. |
+| `profiles.py verify` says `Mismatch` | Something else serves that port, or the profile was edited without a restart. |
+| DS4 front cannot connect | Back not listening, wrong `MAYA_BACK_IP`, or `MAYA_POOL_PEER` is not the front's address. |
+| DS4 process vanishes during loading | `systemd-oomd`: run `scripts/check_oomd.sh` and read `journalctl -u systemd-oomd`. |
+| A request with an image fails | Expected for DS4 and MayaEngine. |
+| Anything else | Read the newest log and quote the error. |

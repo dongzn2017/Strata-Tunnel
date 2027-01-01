@@ -1,8 +1,10 @@
-# Template for an external session manager (for example Cockpit). This repo does not parse it.
-# Copy into your local config and replace every <...> placeholder.
+[settings]
+port_wait_timeout_s = 900
+vram_safe_mib = 500
 
+# Fill every <...>. Usually written for you by agent/plan.py --write-profile.
 [profiles.dual_ds4]
-desc = "Dual-GPU DeepSeek-V4.1-Flash-1214 Maya-XS (Maya v1.2.48, native TCP split)"
+desc = "DeepSeek-V4.1-Flash-1214 Maya-XS on two PCs (Project Maya v1.2.48, native TCP split)"
 mode = "single-model"
 # Only sessions this profile starts; add others of your own only if you want them stopped.
 kill_sessions_front = ["ds4"]
@@ -11,14 +13,38 @@ kill_sessions_back = ["ds4-back"]
 [[profiles.dual_ds4.steps]]
 host = "<BACK_NODE_HOST>"
 session = "ds4-back"
-cmd = "cd <REPO>/recipes/maya-v1.2.48-ds4 && set -a && . ./config.env && set +a && exec ./scripts/run_ds4_back.sh"
+role = "primary"
+cmd = "exec \"$ST_REPO/recipes/maya-v1.2.48-ds4/scripts/run_ds4_back.sh\""
 wait_port = 19090
 
+[profiles.dual_ds4.steps.env]
+ST_REPO = "<REPO_ON_BACK>"
+MAYA_ROOT = "<BACK_HOME>/maya-v1.2.48"
+MODEL_DIR = "<BACK_HOME>/models/DeepSeek-V4.1-Flash-1214-Maya-XS"
+CUDA_ARCH = "86"
+MAYA_SPLIT = "25"
+MAYA_PART_PORT = "19090"
+MAYA_SSD_CACHE = "22"
+MAYA_POOL_BIND = "<BACK_NODE_IP>"
+MAYA_POOL_PEER = "<FRONT_NODE_IP>"
+
 [[profiles.dual_ds4.steps]]
-host = "<FRONT_NODE_HOST>"
+host = "local"
 session = "ds4"
-cmd = "cd <REPO>/recipes/maya-v1.2.48-ds4 && set -a && . ./config.env && set +a && exec ./scripts/run_ds4_front_serve.sh"
+role = "primary"
+cmd = "exec \"$ST_REPO/recipes/maya-v1.2.48-ds4/scripts/run_ds4_front_serve.sh\""
 wait_port = 8080
+
+[profiles.dual_ds4.steps.env]
+ST_REPO = "<REPO>"
+MAYA_ROOT = "<FRONT_HOME>/maya-v1.2.48"
+MODEL_DIR = "<FRONT_HOME>/models/DeepSeek-V4.1-Flash-1214-Maya-XS"
+CUDA_ARCH = "120"
+MAYA_SPLIT = "25"
+MAYA_PART_PORT = "19090"
+MAYA_BACK_IP = "<BACK_NODE_IP>"
+MAYA_SSD_CACHE = "44"
+MAYA_DSPARK = "on"
 
 [[profiles.dual_ds4.endpoints]]
 role = "primary"
@@ -27,3 +53,4 @@ base_url = "http://127.0.0.1:8080"
 context = 131072
 output = 16384
 vision = false
+thinking_budget = 4096

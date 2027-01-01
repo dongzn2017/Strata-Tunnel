@@ -4,5 +4,6 @@ __pycache__/
 *.log
 *.tmp
 config.env
+profile.toml
 *.local.toml
 ds4_front.json

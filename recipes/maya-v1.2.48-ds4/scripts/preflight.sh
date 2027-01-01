@@ -43,7 +43,7 @@ command -v cmake >/dev/null 2>&1 && cmake --version | head -n1
 command -v nvcc >/dev/null 2>&1 && nvcc --version | grep -i release || true
 if command -v python3 >/dev/null 2>&1; then
   python3 --version
-  python_ok python3 || problem "needs Python 3.12 or newer"
+  python_ok python3 || problem "needs Python 3.10 or newer"
   python3 -c 'import venv, ensurepip' 2>/dev/null || problem "python3 venv support missing (Debian/Ubuntu: python3-venv)"
 fi
 

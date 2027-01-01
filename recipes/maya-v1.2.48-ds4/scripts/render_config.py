@@ -6,7 +6,7 @@ import pathlib
 import re
 import sys
 
-PLACEHOLDER = re.compile(r"\$\{([A-Z0-9_]+)\}")
+PLACEHOLDER = re.compile(r"\$\{([A-Z0-9_]+)(:int)?\}")
 
 
 def fill(value, env):
@@ -21,6 +21,9 @@ def fill(value, env):
                 raise KeyError(name)
             return env[name]
 
+        whole = PLACEHOLDER.fullmatch(value)
+        if whole and whole.group(2):   # "${NAME:int}" becomes a JSON number
+            return int(lookup(whole))
         return PLACEHOLDER.sub(lookup, value)
     return value
 

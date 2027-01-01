@@ -12,7 +12,8 @@
   ],
   "cwd": "${MAYA_ROOT}",
   "tokenizer": "${MODEL_DIR}/maya-ds4/tokenizer",
-  "model_name": "ds4-1214-maya-xs",
+  "model_name": "${MAYA_MODEL_NAME}",
+  "thinking_budget": "${MAYA_THINKING_BUDGET:int}",
   "model_label": "DeepSeek-V4.1-Flash-1214 Maya-XS (dual GPU, v1.2.48)",
   "env": {
     "LD_LIBRARY_PATH": "${LD_LIBRARY_PATH}",

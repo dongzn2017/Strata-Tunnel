@@ -1,4 +1,4 @@
-# MayaEngine v2.0.0 TCP stage split (experimental, unmaintained)
+# MayaEngine v2.0.0 TCP stage split (archive, not for production)
 
 A cross-PC stage split patch for [mw00/MayaEngine](https://github.com/mw00/MayaEngine) **`v2.0.0`**
 (commit `472f6512d9a1`), tried with GLM-5.3-Flash Maya-S24 on a 12 GB + 64 GB node and a
