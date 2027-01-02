@@ -2,10 +2,10 @@
 
 | Catalog id | Engine | Model | RAM |
 | --- | --- | --- | --- |
-| `polystrata-qwen4` | PolyStrata `v0.2.20-poly.14` | Qwen4-35B-A3B UD-Q4_K_XL | 32 GB+ |
-| `polystrata-qwen4-lite` | PolyStrata `v0.2.20-poly.14` | Qwen4-35B-A3B UD-Q3_K_XL | 16–24 GB |
-| `strata-mistral5-ultra` / `-compact` | Strata `v0.2.47` | Mistral 5 Nano | 64 GB+ / 48 GB+ |
-| `strata-muse` | Strata `v0.2.47` | Muse-Glimmer-1.5-30B GSQ-RCO-IQ3_S | 32 GB+ |
+| `polystrata-qwen4` | PolyStrata `v0.2.20-poly.20` | Qwen4-35B-A3B UD-Q4_K_XL | 32 GB+ |
+| `polystrata-qwen4-lite` | PolyStrata `v0.2.20-poly.20` | Qwen4-35B-A3B UD-Q3_K_XL | 16–24 GB |
+| `strata-mistral5-ultra` / `-compact` | Strata `v0.2.49` | Mistral 5 Nano | 64 GB+ / 48 GB+ |
+| `strata-muse` | Strata `v0.2.49` | Muse-Glimmer-1.5-30B GSQ-RCO-IQ3_S | 32 GB+ |
 
 Both need a 12 GB+ NVIDIA GPU of compute capability 7.5 or newer and driver 580+. `polystrata-qwen4`
 is also the sub-agent of the [dual-agent profile](../../examples/dual-agent.profile.toml) (for
@@ -14,13 +14,13 @@ example on an RTX 3060).
 **Neither engine splits one model across two PCs.** For two PCs running one model, see
 [rpc-llamacpp](rpc-llamacpp/README.md).
 
-Status: PolyStrata `poly.14` Qwen4 has real-host records on a 12 GB Ampere + 32 GB RAM PC (both at
-256K with `res=512`, `threads=6`, lookup=3 / pin-workers, and earlier with `q8_0`, `res=768`,
-`DFlash2`). Strata Mistral 5 Nano Ultra has a 12 GB Blackwell + 64 GB RAM record on earlier
-`v0.2.42` (256K, DMTP5, `cpu=8`, CPU vision). Thinking stays **uncapped (free thinking)** — neither
-Strata nor PolyStrata injects `reasoning_budget_tokens`. `TODO(verify-on-host)`: first install and
-launch on pinned `Strata v0.2.47` (Mistral 5 Nano and Muse) and fresh smoke run of these wrapper
-scripts.
+Status: PolyStrata Qwen4 (`run_strata.sh`) is smoke-tested on a 12 GB Ampere + 32 GB RAM PC on
+`poly.14` (128K `q8_0`, 65.6 tok/s, free thinking; earlier runs also verified 256K `res=512`,
+`threads=6`, lookup=3 / pin-workers). Strata Mistral 5 Nano Ultra has a 12 GB Blackwell + 64 GB RAM
+record on earlier `v0.2.42` (256K, DMTP5, `cpu=8`, CPU vision). Thinking stays **uncapped (free
+thinking)** — neither Strata nor PolyStrata injects `reasoning_budget_tokens`.
+`TODO(verify-on-host)`: first install and launch on latest pinned `PolyStrata v0.2.20-poly.20` and
+`Strata v0.2.49` (Mistral 5 Nano and Muse).
 
 ## Run
 

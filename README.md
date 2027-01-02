@@ -36,14 +36,13 @@ python3 agent/plan.py --probe .sidecar/front.json         # 只给建议，不�
 | 引擎 | 拓扑 | 固定版本 | 模型 | 思考策略 | 配方 |
 | --- | --- | --- | --- | --- | --- |
 | Basalt | 单机，主卡须为 Blackwell（12 GB+） | v0.12.0 | Qwen4-35B-A3B、Mistral 5 Nano、Hy4.1-Flash | 自由思考（不截断） | [basalt](recipes/basalt/README.md) |
-| PolyStrata | 单机 | v0.2.20-poly.14 | Qwen4-35B-A3B（含 3060 子 Agent） | 自由思考（不截断） | [strata](recipes/strata/README.md) |
-| Strata | 单机 | v0.2.47 | Mistral 5 Nano、Muse-Glimmer-1.5-30B | 自由思考（不截断） | [strata](recipes/strata/README.md) |
-| llama.cpp RPC | 双机 | b13800 | Muse-Glimmer-1.5-30B | 自由思考（不截断） | [rpc-llamacpp](recipes/strata/rpc-llamacpp/README.md) |
-| MayaEngine | 单机（glibc 2.38+，多卡仅单机 TP） | v2.0.3 | Mistral 5 Nano、Hy4.1-Flash | 原生硬截断（默认 4K） | [maya-v2-single](recipes/maya-v2-single/README.md) |
-| Project Maya | 双机原生 TCP | v1.2.48（锁定） | 仅 DeepSeek-V4.1-Flash-1214（Maya-XS） | 原生硬截断（默认 4K） | [maya-v1.2.48-ds4](recipes/maya-v1.2.48-ds4/README.md) |
+| PolyStrata | 单机 | v0.2.20-poly.20 | Qwen4-35B-A3B（含 3060 子 Agent） | 自由思考（不截断） | [strata](recipes/strata/README.md) |
+| Strata | 单机 | v0.2.49 | Mistral 5 Nano、Muse-Glimmer-1.5-30B | 自由思考（不截断） | [strata](recipes/strata/README.md) |
+| MayaEngine | 单机（源码构建，多卡仅单机 TP） | v2.0.4 | Mistral 5 Nano、Hy4.1-Flash | 原生硬截断（默认 4K） | [maya-v2-single](recipes/maya-v2-single/README.md) |
+| Project Maya | 双机原生 TCP（锁定双机态） | v1.2.48（锁定） | 仅 DeepSeek-V4.1-Flash-1214（Maya-XS） | 原生硬截断（默认 4K） | [maya-v1.2.48-ds4](recipes/maya-v1.2.48-ds4/README.md) |
+| llama.cpp RPC | 双机 RPC（锁定双机态） | b13800（锁定） | 仅 Muse-Glimmer-1.5-30B | 自由思考（不截断） | [rpc-llamacpp](recipes/strata/rpc-llamacpp/README.md) |
 
-Strata 和 PolyStrata **不能**把一个模型切到两台机器上，所以“双机 RPC”用的是上游 llama.cpp；
-MayaEngine `v2.0.3` 多卡均为单机多卡（TP），不含跨主机 TCP 拆层，双机 Maya 继续锁定 `v1.2.48`。
+当前仓库仅保留**两个双机拼模型方案**（Project Maya `v1.2.48` 跑 DS4、上游 llama.cpp `b13800` RPC 跑 Muse），其余全部聚焦单机最新稳定版；MayaEngine `v2.0.4` 多卡均为单机多卡（TP），不含跨主机 TCP 拆层。
 
 另支持**双 Agent**：两台机器各跑一个模型、两个端口，最多 2 个（例如主机 Mistral 主 Agent + 3060 上的
 Qwen4 子 Agent）。

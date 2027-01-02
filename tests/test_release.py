@@ -337,8 +337,12 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual(models({"strata", "polystrata", "basalt", "mayaengine"}, "dual"), set())
         self.assertEqual(models({"maya-ds4"}, "dual"), {"ds4-1214-maya-xs"})
         self.assertEqual(models({"maya-ds4"}, "single"), set())
+        self.assertEqual(CATALOG["engines"]["basalt"]["version"], "v0.12.0")
+        self.assertEqual(CATALOG["engines"]["polystrata"]["version"], "v0.2.20-poly.20")
+        self.assertEqual(CATALOG["engines"]["strata"]["version"], "v0.2.49")
+        self.assertEqual(CATALOG["engines"]["llamacpp-rpc"]["version"], "b13800")
         self.assertEqual(CATALOG["engines"]["maya-ds4"]["version"], "v1.2.48")
-        self.assertEqual(CATALOG["engines"]["mayaengine"]["version"], "v2.0.3")
+        self.assertEqual(CATALOG["engines"]["mayaengine"]["version"], "v2.0.4")
         self.assertEqual(CATALOG["engines"]["mayaengine"]["recipe"], "recipes/maya-v2-single")
         self.assertNotRegex(json.dumps(CATALOG).lower(), "glm|venus")
         for key, engine in CATALOG["engines"].items():
@@ -364,7 +368,8 @@ class TestCatalog(unittest.TestCase):
                       script("recipes/strata/rpc-llamacpp/scripts/build_llamacpp.sh"))
         self.assertIn(f'MAYA_TAG="{ds4["version"]}"\nMAYA_COMMIT="{ds4["commit"]}"\n',
                       script("recipes/maya-v1.2.48-ds4/scripts/common.sh"))
-        self.assertIn(f"SHA256={engines['mayaengine']['asset']['sha256']}\n",
+        maya2 = engines["mayaengine"]
+        self.assertIn(f"TAG={maya2['version']}\nCOMMIT={maya2['commit']}\n",
                       script("recipes/maya-v2-single/scripts/install_maya.sh"))
 
     def test_choices_meet_the_floor_and_their_env_is_read(self):
@@ -435,8 +440,11 @@ class TestPlanner(unittest.TestCase):
         self.assertEqual(ids(plan.recommend([machine(ram=23.4)])), ["polystrata-qwen4-lite"])
         old_glibc = plan.recommend([machine(mib=12227, cap="12.0", ram=62.4, glibc="2.35")])
         self.assertEqual(ids(old_glibc)[0], "polystrata-qwen4")
-        self.assertFalse([i for i in ids(old_glibc) if i.startswith(("basalt", "maya2"))])
-        self.assertIn("glibc 2.35 < 2.38", " ".join(old_glibc["rejected"]["maya2-mistral5-s"]))
+        self.assertFalse([i for i in ids(old_glibc) if i.startswith("basalt")])
+        self.assertIn("glibc 2.35 < 2.38", " ".join(old_glibc["rejected"]["basalt-qwen4"]))
+        no_nvcc = {**BOX_5070, "tools": {"git": "2.43", "cmake": "", "gcc": "", "nvcc": ""}}
+        maya_plan = next(p for p in plan.recommend([no_nvcc])["plans"] if p["id"] == "maya2-mistral5-s")
+        self.assertTrue(any("cmake, gcc, nvcc" in w for w in maya_plan["warnings"]))
         self.assertEqual(ids(plan.recommend([machine(system="windows")])), [])
         small = plan.recommend([BOX_5070, machine(name="gpu-back", mib=8192)])
         self.assertNotIn("maya-ds4-dual", ids(small))
@@ -714,13 +722,24 @@ class TestLaunchers(unittest.TestCase):
         self.assertNotEqual(self.launch(script, {**back, "RPC_BIND": "0.0.0.0"}).returncode, 0)
 
     def test_mayaengine(self):
-        env = {**self.env_of([BOX_5070], "maya2-mistral5-s"), "MAYA_BIN": self.stub("maya"),
+        maya_home = self.dir / "maya2-src"
+        self.file("maya2-src/maya.sh",
+                  "#!/usr/bin/env bash\nprintf 'ARG %s\\n' \"$@\"\n"
+                  "printf 'AMBIENT_DATA_DIR=%s\\n' \"${MAYA_DATA_DIR:-UNSET}\"\n")
+        core_bin = self.stub("maya2-src/build/maya-core")
+        env = {**self.env_of([BOX_5070], "maya2-mistral5-s"), "MAYA_HOME": maya_home.as_posix(),
                "MAYA_DATA_DIR": (self.dir / "data").as_posix(), "MODEL_PATH": self.file("m.gguf"),
                "PYTHON_BIN": pathlib.Path(sys.executable).as_posix()}
         script = "recipes/maya-v2-single/scripts/run_maya_serve.sh"
-        args = self.args_of(script, env)
-        self.check(args, {"--model": "nemochonk", "--max-context": "65536", "--port": "8080", "--drafting": "off"})
-        self.assertNotIn("--kv", args)      # Mistral 5 Nano (upstream key: nemochonk) rejects q8 in v2.0.3
+        run = self.launch(script, env)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        # v2.0.4 guard_isolated_dev_root requires MAYA_DATA_DIR unset when using --allow-dev-binary.
+        self.assertIn("AMBIENT_DATA_DIR=UNSET", run.stdout)
+        args = [line[4:] for line in run.stdout.splitlines() if line.startswith("ARG ")]
+        self.check(args, {"--model": "nemochonk", "--max-context": "65536", "--port": "8080",
+                          "--drafting": "off", "--core-bin": core_bin})
+        self.assertIn("--allow-dev-binary", args)
+        self.assertNotIn("--kv", args)
         self.assertNotIn("--config", args)
         settings_path = self.dir / "data/config/server_settings.json"
         self.assertEqual(json.loads(settings_path.read_text(encoding="utf-8"))["thinking_budget"], 4096)
@@ -731,7 +750,7 @@ class TestLaunchers(unittest.TestCase):
         self.args_of(script, {**no_st, "THINKING_BUDGET": "2048"})
         self.assertEqual(json.loads(settings_path.read_text(encoding="utf-8"))["thinking_budget"], 2048)
         self.assertNotEqual(self.launch(script, {**no_st, "THINKING_BUDGET": "-1"}).returncode, 0)
-        self.check(self.args_of(script, {**env, "MAYA_KV": "f16"}), {"--kv": "f16"})
+        self.check(self.args_of(script, {**env, "MAYA_KV": "q8"}), {"--kv": "q8"})
         lan = {**env, "BIND_HOST": "0.0.0.0"}
         self.assertIn("MAYA_API_KEY", self.launch(script, lan).stderr)
         args = self.args_of(script, {**lan, "API_KEY_FILE": self.file("api.key", "c" * 24 + "\n")})
@@ -867,7 +886,10 @@ class TestLaunchers(unittest.TestCase):
         self.check(self.from_config("recipes/strata/rpc-llamacpp", "scripts/run_rpc_back.sh", llama, {}),
                    {"-H": "192.0.2.2", "-p": "50052"})
 
-        maya = {"MAYA_BIN": self.stub("maya"), "MAYA_DATA_DIR": (self.dir / "maya2-data").as_posix(),
+        self.stub("maya2-cfg/maya.sh")
+        self.stub("maya2-cfg/build/maya-core")
+        maya = {"MAYA_HOME": (self.dir / "maya2-cfg").as_posix(),
+                "MAYA_DATA_DIR": (self.dir / "maya2-data").as_posix(),
                 "MODEL_PATH": self.file("m2.gguf"), "PYTHON_BIN": pathlib.Path(sys.executable).as_posix()}
         self.check(self.from_config("recipes/maya-v2-single", "scripts/run_maya_serve.sh", maya,
                                     {"ST_CONTEXT": "131072", "ST_THINKING_BUDGET": "0"}),
@@ -929,7 +951,7 @@ class TestStage(unittest.TestCase):
         self.assertIn("/resolve/e986e975935d96b01f491dd9f9bf4ca9dce112d5/", run.stdout)
         maya = subprocess.run([sys.executable, str(ROOT / "agent/stage.py"), "maya2-mistral5-s", "--dry-run"],
                               capture_output=True, text=True, timeout=60)
-        self.assertIn("maya-engine-2.0.3-linux-x86_64.sh.sig", maya.stdout)
+        self.assertIn("NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf", maya.stdout)
         unknown = subprocess.run([sys.executable, str(ROOT / "agent/stage.py"), "nope", "--dry-run"],
                                  capture_output=True, text=True, timeout=60)
         self.assertNotEqual(unknown.returncode, 0)

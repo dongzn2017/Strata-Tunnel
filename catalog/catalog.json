@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "verified_on": "2027-01-01",
+  "verified_on": "2027-01-02",
   "floor": {"context": 65536, "output": 16384, "thinking_budget": 4096},
   "engines": {
     "basalt": {
@@ -18,8 +18,8 @@
     },
     "polystrata": {
       "name": "PolyStrata",
-      "version": "v0.2.20-poly.14",
-      "commit": "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d",
+      "version": "v0.2.20-poly.20",
+      "commit": "6d1d4bc6a21e001c523b2534456b1f67b8f65153",
       "repo": "https://github.com/simplexai-labs/PolyStrata",
       "recipe": "recipes/strata",
       "native_thinking_budget": false,
@@ -27,8 +27,8 @@
     },
     "strata": {
       "name": "Strata",
-      "version": "v0.2.47",
-      "commit": "03bfd7fa6b43cb5cde8f060b01ffb526eda0d7b3",
+      "version": "v0.2.49",
+      "commit": "3a78c82f1db91b6caccec3d5a8b0a4a284372aa0",
       "repo": "https://github.com/Niko1221/Strata",
       "recipe": "recipes/strata",
       "native_thinking_budget": false,
@@ -41,24 +41,18 @@
       "repo": "https://github.com/ggml-org/llama.cpp",
       "recipe": "recipes/strata/rpc-llamacpp",
       "native_thinking_budget": false,
+      "build_from_source": true,
       "requires": {"compute_cap_min": "7.5"}
     },
     "mayaengine": {
       "name": "MayaEngine",
-      "version": "v2.0.3",
-      "commit": "326a3eab2029a46bf57504e7dc8d19488a28eed9",
+      "version": "v2.0.4",
+      "commit": "85bd8da7dd8c01cf2375052f0748a27654a0f3e7",
       "repo": "https://github.com/mw00/MayaEngine",
       "recipe": "recipes/maya-v2-single",
       "native_thinking_budget": true,
-      "asset": {
-        "url": "https://github.com/mw00/MayaEngine/releases/download/v2.0.3/maya-engine-2.0.3-linux-x86_64.sh",
-        "sha256": "e42029c02754fa82a738437ec855a00d41eb00172d61a9b5b790fceb2dee8d33"
-      },
-      "signature": {
-        "url": "https://github.com/mw00/MayaEngine/releases/download/v2.0.3/maya-engine-2.0.3-linux-x86_64.sh.sig",
-        "sha256": "ce604120e3d08ad65eae469d79b69cbc1cb8be086cc94879ef3146abbb97a9ba"
-      },
-      "requires": {"compute_cap_min": "7.0", "glibc": "2.38"}
+      "build_from_source": true,
+      "requires": {"compute_cap_min": "7.0"}
     },
     "maya-ds4": {
       "name": "Project Maya",
@@ -67,6 +61,7 @@
       "repo": "https://github.com/mw00/project-maya",
       "recipe": "recipes/maya-v1.2.48-ds4",
       "native_thinking_budget": true,
+      "build_from_source": true,
       "requires": {"compute_cap_min": "7.5"}
     }
   },
@@ -169,9 +164,9 @@
       "weights": [],
       "steps": [
         {"node": "head", "session": "qwen4", "script": "recipes/strata/scripts/run_strata.sh", "wait_port": 8080,
-         "env": {"STRATA_HOME": "{deploy}/PolyStrata-v0.2.20-poly.14", "STRATA_FAMILY": "qwen4", "STRATA_MODEL": "UD-Q4_K_XL", "STRATA_KV": "q8_0", "STRATA_VRAM_RESERVE_MIB": "768"}}
+         "env": {"STRATA_HOME": "{deploy}/PolyStrata-v0.2.20-poly.20", "STRATA_FAMILY": "qwen4", "STRATA_MODEL": "UD-Q4_K_XL", "STRATA_KV": "q8_0", "STRATA_VRAM_RESERVE_MIB": "768"}}
       ],
-      "notes": ["This project's v1.0.0 3060 guide ran poly.14 at 256K, kv q8_0, reserve 768 with DFlash2; 12 GB cards start at 128K here. setup downloads and verifies the weights."]
+      "notes": ["Smoke-tested on a 12 GB Ampere + 32 GB RAM host on poly.14 (128K-256K, kv q8_0, reserve 512-768); poly.20 is the latest upstream release. setup downloads and verifies the weights."]
     },
     {
       "id": "polystrata-qwen4-lite",
@@ -187,7 +182,7 @@
       "weights": [],
       "steps": [
         {"node": "head", "session": "qwen4", "script": "recipes/strata/scripts/run_strata.sh", "wait_port": 8080,
-         "env": {"STRATA_HOME": "{deploy}/PolyStrata-v0.2.20-poly.14", "STRATA_FAMILY": "qwen4", "STRATA_MODEL": "UD-Q3_K_XL", "STRATA_KV": "q8_0", "STRATA_VRAM_RESERVE_MIB": "768"}}
+         "env": {"STRATA_HOME": "{deploy}/PolyStrata-v0.2.20-poly.20", "STRATA_FAMILY": "qwen4", "STRATA_MODEL": "UD-Q3_K_XL", "STRATA_KV": "q8_0", "STRATA_VRAM_RESERVE_MIB": "768"}}
       ],
       "notes": ["Upstream suggests UD-Q3_K_XL or smaller for 16-24 GB RAM."]
     },
@@ -205,7 +200,7 @@
       "weights": [],
       "steps": [
         {"node": "head", "session": "mistral5", "script": "recipes/strata/scripts/run_strata.sh", "wait_port": 8080,
-         "env": {"STRATA_HOME": "{deploy}/Strata-v0.2.47", "STRATA_FAMILY": "nemochonk", "STRATA_MODEL": "Ultra"}}
+         "env": {"STRATA_HOME": "{deploy}/Strata-v0.2.49", "STRATA_FAMILY": "nemochonk", "STRATA_MODEL": "Ultra"}}
       ],
       "notes": []
     },
@@ -223,7 +218,7 @@
       "weights": [],
       "steps": [
         {"node": "head", "session": "mistral5", "script": "recipes/strata/scripts/run_strata.sh", "wait_port": 8080,
-         "env": {"STRATA_HOME": "{deploy}/Strata-v0.2.47", "STRATA_FAMILY": "nemochonk", "STRATA_MODEL": "Compact"}}
+         "env": {"STRATA_HOME": "{deploy}/Strata-v0.2.49", "STRATA_FAMILY": "nemochonk", "STRATA_MODEL": "Compact"}}
       ],
       "notes": []
     },
@@ -241,7 +236,7 @@
       "weights": [],
       "steps": [
         {"node": "head", "session": "muse", "script": "recipes/strata/scripts/run_strata.sh", "wait_port": 8080,
-         "env": {"STRATA_HOME": "{deploy}/Strata-v0.2.47", "STRATA_FAMILY": "glimmer", "STRATA_MODEL": "GSQ-RCO-IQ3_S"}}
+         "env": {"STRATA_HOME": "{deploy}/Strata-v0.2.49", "STRATA_FAMILY": "glimmer", "STRATA_MODEL": "GSQ-RCO-IQ3_S"}}
       ],
       "notes": []
     },
@@ -261,9 +256,9 @@
       ],
       "steps": [
         {"node": "head", "session": "maya", "script": "recipes/maya-v2-single/scripts/run_maya_serve.sh", "wait_port": 8080,
-         "env": {"MAYA_INSTALLER": "{deploy}/mayaengine-v2.0.3/maya-engine-2.0.3-linux-x86_64.sh", "MAYA_DATA_DIR": "{deploy}/maya-data-v2.0.3", "MAYA_BIN": "{home}/.local/bin/maya", "MODEL_PATH": "{deploy}/models/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF/Maya-S/NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf", "MAYA_DRAFTING": "off"}}
+         "env": {"MAYA_HOME": "{deploy}/MayaEngine-v2.0.4", "MAYA_DATA_DIR": "{deploy}/maya-data-v2.0.4", "CUDA_ARCH": "{cuda_arch}", "MODEL_PATH": "{deploy}/models/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF/Maya-S/NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf", "MAYA_DRAFTING": "off"}}
       ],
-      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more.", "v2.0.3 known limit: Mistral 5 Nano Q8 KV cache is planned for v2.0.4 (use f16/f32); single-card Blackwell still prefers Basalt v0.12.0.", "Upstream MayaEngine v2.0.3 built-in model_id and HF repo keep the upstream codename 'nemochonk' for Mistral 5 Nano."]
+      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more.", "v2.0.4 ships as a source release (CMake + CUDA build; restores native Q8 KV cache for Mistral 5 Nano). Pre-compiled installers remain on v2.0.3.", "Upstream MayaEngine v2.0.4 built-in model_id and HF repo keep the upstream codename 'nemochonk' for Mistral 5 Nano."]
     },
     {
       "id": "maya2-hy4-xs",
@@ -282,9 +277,9 @@
       ],
       "steps": [
         {"node": "head", "session": "maya", "script": "recipes/maya-v2-single/scripts/run_maya_serve.sh", "wait_port": 8080,
-         "env": {"MAYA_INSTALLER": "{deploy}/mayaengine-v2.0.3/maya-engine-2.0.3-linux-x86_64.sh", "MAYA_DATA_DIR": "{deploy}/maya-data-v2.0.3", "MAYA_BIN": "{home}/.local/bin/maya", "MODEL_PATH": "{deploy}/models/Hy4.1-Flash-Maya-GGUF/Maya-XS/Hy4.1-Flash-Maya-XS-IQ2_XXS-00001-of-00002.gguf", "MAYA_DRAFTING": "off"}}
+         "env": {"MAYA_HOME": "{deploy}/MayaEngine-v2.0.4", "MAYA_DATA_DIR": "{deploy}/maya-data-v2.0.4", "CUDA_ARCH": "{cuda_arch}", "MODEL_PATH": "{deploy}/models/Hy4.1-Flash-Maya-GGUF/Maya-XS/Hy4.1-Flash-Maya-XS-IQ2_XXS-00001-of-00002.gguf", "MAYA_DRAFTING": "off"}}
       ],
-      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more.", "v2.0.3 known limit: Hy4.1-Flash decode catch-up is planned for v2.0.4; single-card Blackwell still prefers Basalt v0.12.0."]
+      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more.", "v2.0.4 ships as a source release (CMake + CUDA build; adds sm_75+ tensor-core MLA attention for Hy4.1-Flash). Single-card Blackwell still prefers Basalt v0.12.0."]
     },
     {
       "id": "maya-ds4-dual",

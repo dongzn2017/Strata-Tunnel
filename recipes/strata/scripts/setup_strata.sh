@@ -8,15 +8,15 @@ need_cmd git python3
 case "$STRATA_FAMILY" in
   qwen4)
     REPO=https://github.com/simplexai-labs/PolyStrata.git
-    TAG=v0.2.20-poly.14
-    COMMIT=88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d
+    TAG=v0.2.20-poly.20
+    COMMIT=6d1d4bc6a21e001c523b2534456b1f67b8f65153
     # Without this the prebuilt engine comes from the latest release instead of the pinned one.
     export STRATA_POLY_PREBUILT_URL="${STRATA_POLY_PREBUILT_URL:-https://github.com/simplexai-labs/PolyStrata/releases/download/$TAG/}"
     ;;
-  nemochonk|glimmer)   # upstream Strata v0.2.47 --family keys: nemochonk (Mistral 5 Nano), glimmer (Muse-Glimmer)
+  nemochonk|glimmer)   # upstream Strata v0.2.49 --family keys: nemochonk (Mistral 5 Nano), glimmer (Muse-Glimmer)
     REPO=https://github.com/Niko1221/Strata.git
-    TAG=v0.2.47
-    COMMIT=03bfd7fa6b43cb5cde8f060b01ffb526eda0d7b3
+    TAG=v0.2.49
+    COMMIT=3a78c82f1db91b6caccec3d5a8b0a4a284372aa0
     ;;
   *) die "STRATA_FAMILY must be qwen4, nemochonk or glimmer" ;;
 esac

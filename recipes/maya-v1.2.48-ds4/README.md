@@ -4,7 +4,7 @@ One model, DeepSeek-V4.1-Flash-1214, split layer-wise across two PCs over Maya's
 128K context, 16K output, 4K native thinking budget and DSpark drafting. **Text only**, see below.
 Catalog id `maya-ds4-dual`.
 
-Upstream MayaEngine `v2.0.3` multi-GPU is single-host tensor-parallel only (no cross-host TCP layer
+Upstream MayaEngine `v2.0.4` multi-GPU is single-host tensor-parallel only (no cross-host TCP layer
 split), so dual-PC Maya stays locked to `v1.2.48` (`580ba5b`) and recommends **only**
 `DeepSeek-V4.1-Flash-1214 (Maya-XS)`.
 

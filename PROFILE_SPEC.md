@@ -98,7 +98,7 @@ sudo ufw deny 8080/tcp
 | Basalt | `--api-key-file` |
 | Strata / PolyStrata | 环境变量 `STRATA_API_KEY`，同上 |
 | llama.cpp | 环境变量 `LLAMA_API_KEY`，同上 |
-| MayaEngine v2.0.3 | 启动脚本写入权限 0600 的私有配置文件；绑定 `0.0.0.0` 时只接受非浏览器请求 |
+| MayaEngine v2.0.4 | 启动脚本写入权限 0600 的私有配置文件；绑定 `0.0.0.0` 时只接受非浏览器请求 |
 
 双机链路端口（DS4 的 19090、llama.cpp RPC 的 50052）没有认证，也不受 `BIND_HOST` 控制：用 `MAYA_POOL_BIND` /
 `RPC_BIND` 绑定链路地址，并用防火墙限定为只放行另一台机器。
@@ -117,7 +117,7 @@ python3 agent/profiles.py verify profile.toml            # 用 /v1/models 核对
 
 ## 思考截断策略（仅 Maya 原生，不写 MCP / 代理）
 
-- **仅对 Project Maya 全系（`maya-ds4` v1.2.48 与 `mayaengine` v2.0.3）启用原生思考硬截断**：DS4 等深度 RL 模型写代码容易过度思考内耗，基准默认 `thinking_budget = 4096`（设 `0` 或省略可放开为自由思考）。
+- **仅对 Project Maya 全系（`maya-ds4` v1.2.48 与 `mayaengine` v2.0.4）启用原生思考硬截断**：DS4 等深度 RL 模型写代码容易过度思考内耗，基准默认 `thinking_budget = 4096`（设 `0` 或省略可放开为自由思考）。
 - **Basalt / Strata / PolyStrata / `llama.cpp` 严禁截断，保持自由思考**：这类模型思考轻快，需要完整思考保障质量；`plan.py` 不会为它们写入 `thinking_budget`，启动脚本也不注入任何思考截断参数。
 - **不引入外部 MCP 或 SSE 拦截代理**：全部仅复用引擎原生配置与请求体参数。
 
@@ -129,7 +129,7 @@ python3 agent/profiles.py verify profile.toml            # 用 /v1/models 核对
 | 引擎 | id | 上下文（`meta.n_ctx`） | 模态 |
 | --- | --- | --- | --- |
 | Basalt、Strata、PolyStrata、llama.cpp、Maya v1.2.48 | 有 | 有 | 有 |
-| MayaEngine v2.0.3 | 有 | **没有** | **没有** |
+| MayaEngine v2.0.4 | 有 | **没有** | **没有** |
 
 拿不到的字段标 **Unverified**，不能当作通过。
 
@@ -138,7 +138,7 @@ python3 agent/profiles.py verify profile.toml            # 用 /v1/models 核对
 | 引擎 | `context` | `output`（缺省最大输出） | `thinking_budget` / `reasoning_effort` |
 | --- | --- | --- | --- |
 | Maya v1.2.48 | 启动参数 | `*.shared-settings.json` | 渲染进 `ds4_front.json`（默认 `4096`，`0` 显式放开）；`reasoning_effort` 校验后按 number/string 写入 |
-| MayaEngine v2.0.3 | `--max-context` | **无法在服务端设置**：缺省 256，客户端必须传 `max_tokens`（≥16384） | `thinking_budget` 写入 `server_settings.json`（默认 `4096`，`0` 放开）；`reasoning_effort` 仅按请求体传入 |
+| MayaEngine v2.0.4 | `--max-context` | **无法在服务端设置**：缺省 256，客户端必须传 `max_tokens`（≥16384） | `thinking_budget` 写入 `server_settings.json`（默认 `4096`，`0` 放开）；`reasoning_effort` 仅按请求体传入 |
 | Basalt | `--max-context` | 服务端无缺省上限：不传 `max_tokens` 时用剩余上下文 | **不截断（自由思考）**：省略 `thinking_budget`，不注入 `--reasoning-budget-tokens` |
 | Strata / PolyStrata | 改写运行配置里的 `--max-context` / `--ctx` | `*.shared-settings.json` | **不截断（自由思考）**：省略 `thinking_budget`，不写入 `reasoning_budget_tokens` |
 | llama.cpp | `-c`（`-np 1`） | `-n` | **不截断（自由思考）**：省略 `thinking_budget`，不注入 `--reasoning-budget` |

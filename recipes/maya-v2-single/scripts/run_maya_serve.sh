@@ -1,22 +1,39 @@
 #!/usr/bin/env bash
-# MayaEngine v2.0.3 on one PC, in the foreground. Values come from profile.toml.
+# MayaEngine v2.0.4 on one PC, in the foreground. Values come from profile.toml.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/_common/lib.sh"
 
 need_env MAYA_DATA_DIR MODEL_PATH
 reject_bind_args "$@"
 HOST="${BIND_HOST:-127.0.0.1}"
-# Upstream MayaEngine v2.0.3 built-in model key for Mistral 5 Nano is "nemochonk".
+# Upstream MayaEngine v2.0.4 built-in model key for Mistral 5 Nano is "nemochonk".
 MODEL="${ST_MODEL_ID:-${MAYA_MODEL:-nemochonk}}"
 [ "${ST_VISION:-off}" != on ] || die "this recipe runs text only; set vision = false"
-MAYA_BIN="${MAYA_BIN:-$HOME/.local/bin/maya}"
-[ -x "$MAYA_BIN" ] || die "no $MAYA_BIN; run install_maya.sh first"
 [ -f "$MODEL_PATH" ] || die "no model at $MODEL_PATH; run agent/stage.py"
 PY="${PYTHON_BIN:-python3}"
 
-# Native thinking truncation (Maya only): v2.0.3 has no serve CLI flag for thinking_budget;
+# Support both source-built v2.0.4 (MAYA_HOME/maya.sh + build/maya-core) and prebuilt MAYA_BIN.
+USE_DEV_CORE=0
+if [ -n "${MAYA_BIN:-}" ]; then
+  LAUNCHER="$MAYA_BIN"
+  [ -x "$LAUNCHER" ] || die "no $LAUNCHER; run install_maya.sh first"
+  if [ -n "${MAYA_CORE_BIN:-}" ]; then
+    [ -x "$MAYA_CORE_BIN" ] || die "no $MAYA_CORE_BIN; run install_maya.sh first"
+    USE_DEV_CORE=1
+  fi
+else
+  need_env MAYA_HOME
+  LAUNCHER="$MAYA_HOME/maya.sh"
+  MAYA_CORE_BIN="${MAYA_CORE_BIN:-$MAYA_HOME/build/maya-core}"
+  [ -x "$LAUNCHER" ] || die "no $LAUNCHER; run install_maya.sh first"
+  [ -x "$MAYA_CORE_BIN" ] || die "no $MAYA_CORE_BIN; run install_maya.sh first"
+  USE_DEV_CORE=1
+fi
+
+DATA_DIR="$MAYA_DATA_DIR"
+# Native thinking truncation (Maya only): v2.0.4 has no serve CLI flag for thinking_budget;
 # it reads "thinking_budget" from server_settings.json (0 disables server-side truncation).
-# Note: v2.0.3 has no server CLI/config default for reasoning_effort (per-request HTTP body only).
+# Note: v2.0.4 has no server CLI/config default for reasoning_effort (per-request HTTP body only).
 if [ -n "${ST_THINKING_BUDGET+x}" ]; then
   _tb="$ST_THINKING_BUDGET"
 elif [ -n "${THINKING_BUDGET+x}" ]; then
@@ -33,16 +50,19 @@ elif [[ "$_tb" =~ ^[0-9]+$ ]]; then
 else
   die "invalid THINKING_BUDGET='$_tb': must be empty or a non-negative integer"
 fi
-"$PY" "$COMMON_DIR/merge_json.py" "${MAYA_CONFIG_DIR:-$MAYA_DATA_DIR/config}/server_settings.json" \
+"$PY" "$COMMON_DIR/merge_json.py" "${MAYA_CONFIG_DIR:-$DATA_DIR/config}/server_settings.json" \
   "thinking_budget:int=$_tb"
 
 # ST_* from profile.toml wins, then MAYA_* (your shell), then the floor-level default.
-args=(serve --data-dir "$MAYA_DATA_DIR" --model "$MODEL" --model-path "$MODEL_PATH"
+args=(serve --data-dir "$DATA_DIR" --model "$MODEL" --model-path "$MODEL_PATH"
   --backend cuda --gpus "${MAYA_GPUS:-0}"
   --host "$HOST" --port "${ST_PORT:-${MAYA_HTTP_PORT:-8080}}"
   --max-context "${ST_CONTEXT:-${MAYA_MAX_CONTEXT:-65536}}"
   --drafting "${MAYA_DRAFTING:-off}" --ready-timeout "${MAYA_READY_TIMEOUT:-600}")
-# No KV format by default: Mistral 5 Nano (upstream key: nemochonk) accepts only f16 or f32 in v2.0.3.
+if [ "$USE_DEV_CORE" -eq 1 ]; then
+  args+=(--allow-dev-binary --core-bin "$MAYA_CORE_BIN")
+fi
+# Leave --kv unset by default so v2.0.4 applies its per-model default (Mistral 5 Nano supports Q8 KV in v2.0.4).
 add_opt() { [ -z "${!2:-}" ] || args+=("$1" "${!2}"); }
 add_opt --kv MAYA_KV
 add_opt --vram-reserve-mib MAYA_VRAM_RESERVE_MIB
@@ -52,7 +72,7 @@ add_opt --cpu-threads MAYA_CPU_THREADS
 if ! is_loopback "$HOST"; then
   load_key MAYA_API_KEY
   require_strong_key MAYA_API_KEY "$HOST"
-  CONFIG="$MAYA_DATA_DIR/strata-tunnel/maya-$MODEL.json"
+  CONFIG="$DATA_DIR/strata-tunnel/maya-$MODEL.json"
   MODEL="$MODEL" KEY="$MAYA_API_KEY" "$PY" - "$CONFIG" <<'PY'
 import json, os, sys
 path = sys.argv[1]
@@ -65,4 +85,8 @@ PY
   args+=(--config "$CONFIG")
 fi
 
-exec "$MAYA_BIN" "${args[@]}" "$@"
+# When using --allow-dev-binary, v2.0.4 rejects --data-dir matching ambient MAYA_DATA_DIR.
+if [ "$USE_DEV_CORE" -eq 1 ]; then
+  exec env -u MAYA_DATA_DIR "$LAUNCHER" "${args[@]}" "$@"
+fi
+exec "$LAUNCHER" "${args[@]}" "$@"

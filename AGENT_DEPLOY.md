@@ -26,11 +26,37 @@ fails, stop and say what failed.
 - Context at least **64K** (128K or 256K when memory allows), output at least **16K**.
   `profiles.py check` enforces the floor.
 - **Native thinking truncation (Maya only — no external MCP or SSE proxy):**
-  - **Project Maya (`maya-ds4` v1.2.48 and `mayaengine` v2.0.3)**: enable native hard truncation
+  - **Project Maya (`maya-ds4` v1.2.48 and `mayaengine` v2.0.4)**: enable native hard truncation
     (`thinking_budget = 4096` baseline; `0` or omitted = uncapped; optional `reasoning_effort`).
   - **Basalt / Strata / PolyStrata / `llama.cpp`**: **never** truncate thinking; omit
     `thinking_budget` and keep free thinking.
 - Start conservative so the first launch works, then tune.
+
+## Quick hardware sizing & knowledge map (for answering user questions directly)
+
+When the user asks "what should I deploy on my hardware?" or any deployment question, **run step 1
+(`probe.py`) and step 2 (`plan.py`) first** whenever you have shell access so recommendations match
+exact VRAM, RAM, compute capability, driver, glibc, disk, NIC, and toolchain. Use this summary to
+explain trade-offs before running anything:
+
+| Hardware profile | Recommended engine & version | Models | Notes |
+| --- | --- | --- | --- |
+| 1 PC, Blackwell (`sm_120`/`121`, 12 GB+), 32–96 GB+ RAM | **Basalt `v0.12.0`** (prebuilt) | Qwen4 (32 GB+), Mistral 5 Nano (64 GB+), Hy4.1 STQ (64–96 GB), Hy4.1 NVFP4 (96 GB+) | Fastest single-card Blackwell path; free thinking |
+| 1 PC, NVIDIA `sm_75+` (e.g. RTX 3060/3090/4090, 12–24 GB), 16–64 GB RAM | **PolyStrata `v0.2.20-poly.20`** or **Strata `v0.2.49`** | Qwen4 (`UD-Q3_K_XL` 16–24 GB, `UD-Q4_K_XL` 32 GB+); Mistral 5 Nano (48–64 GB+); Muse-Glimmer (32 GB+) | Prebuilt binaries fetched by `setup_strata.sh`; free thinking |
+| 1 PC, NVIDIA `sm_70+`, 48–64 GB+ RAM, has `cmake`+`g++`+`nvcc` | **MayaEngine `v2.0.4`** (source build) | Mistral 5 Nano Maya-S (48 GB+), Hy4.1-Flash Maya-XS (64 GB+) | Restores Mistral 5 Q8 KV; clients MUST pass `max_tokens >= 16384`; native thinking budget |
+| 2 PCs, one model (12 GB+64 GB front, 12 GB+32 GB back, 285 GB NVMe each, 2.5GbE+) | **Project Maya `v1.2.48`** *(locked dual)* | DeepSeek-V4.1-Flash-1214 Maya-XS (text only) | Only dual-PC Maya path (`v2.0.4` multi-GPU is single-host TP only); native thinking budget |
+| 2 PCs, one model (12 GB+24 GB front, 12 GB+16 GB back) | **`llama.cpp` RPC `b13800`** *(locked dual)* | Muse-Glimmer-1.5-30B | Only dual-PC llama.cpp path; free thinking |
+| 2 PCs, two models (max 2 agents) | **`dual-agent:<primary>+<subagent>`** | e.g. Basalt Mistral 5 (front `:8080`) + PolyStrata Qwen4 (back `:8081`) | Loopback + SSH tunnel by default, or `--lan` direct with API key |
+
+Where every detail lives in this repo:
+- Exact versions, commits, SHA-256 checksums, RAM/VRAM thresholds: [catalog/catalog.json](catalog/catalog.json)
+- `profile.toml` fields, `ST_*` injection precedence, LAN direct vs loopback, `/v1/models` verification: [PROFILE_SPEC.md](PROFILE_SPEC.md)
+- Per-engine build/setup, flags, tuning playbooks, and known pitfalls: [recipes/README.md](recipes/README.md) and each `recipes/<engine>/README.md`
+- Common FAQs:
+  - **Slow or blocked Hugging Face downloads:** set `HF_ENDPOINT=https://hf-mirror.com` before `agent/stage.py` or `download_weights.sh` (SHA-256 verification still runs).
+  - **Windows host:** all recipes target Linux x86-64 (use a Linux PC or WSL2 with NVIDIA CUDA); `probe.py` still runs on Windows to report host specs.
+  - **No compiler on single-PC MayaEngine:** `v2.0.4` is source-only; pick Basalt `v0.12.0` / Strata `v0.2.49` / PolyStrata `v0.2.20-poly.20` (all prebuilt), or see upstream `v2.0.3` prebuilt installers.
+  - **Dual-host architecture:** only Project Maya `v1.2.48` (DS4) and `llama.cpp` RPC `b13800` (Muse) split one model across two PCs; all other engines are single-PC only.
 
 ## 1. Probe (read only)
 
@@ -111,7 +137,7 @@ eval "$(python3 agent/profiles.py env profile.toml --step N)"
 | basalt | `recipes/basalt/scripts/setup_basalt.sh` |
 | strata | `recipes/strata/scripts/setup_strata.sh` (also downloads the model) |
 | rpc-llamacpp | `recipes/strata/rpc-llamacpp/scripts/build_llamacpp.sh`, on both PCs |
-| maya v2.0.3 | `recipes/maya-v2-single/scripts/install_maya.sh` |
+| maya v2.0.4 | `recipes/maya-v2-single/scripts/install_maya.sh` (clones & builds `maya-core` with CUDA) |
 | DS4 | see below |
 
 **DS4**, in `recipes/maya-v1.2.48-ds4/`: `scripts/preflight.sh front` and `back` (last line
@@ -141,7 +167,7 @@ For a loopback dual-agent profile, then open the tunnel listed in it:
 python3 agent/profiles.py verify profile.toml
 ```
 
-Every `model_id` and `context` must be `OK`. `Unverified` (MayaEngine v2.0.3) is not a pass: say so.
+Every `model_id` and `context` must be `OK`. `Unverified` (MayaEngine v2.0.4) is not a pass: say so.
 Then send one real request to each endpoint and check the answer. On a LAN profile add
 `-H "Authorization: Bearer $(cat <key file>)"`. With MayaEngine, `max_tokens` must be 16384 or more.
 

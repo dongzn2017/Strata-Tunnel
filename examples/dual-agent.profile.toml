@@ -39,7 +39,7 @@ wait_port = 8081
 
 [profiles.dual_agent.steps.env]
 ST_REPO = "<REPO_ON_BACK>"
-STRATA_HOME = "<BACK_HOME>/strata-deploy/PolyStrata-v0.2.20-poly.14"
+STRATA_HOME = "<BACK_HOME>/strata-deploy/PolyStrata-v0.2.20-poly.20"
 STRATA_FAMILY = "qwen4"
 STRATA_MODEL = "UD-Q4_K_XL"
 STRATA_KV = "q8_0"

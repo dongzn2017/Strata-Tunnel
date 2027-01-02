@@ -36,6 +36,7 @@ def node_facts(probe: dict) -> dict:
         "ram_gb": float(probe.get("ram_total_gb") or 0),
         "disk_free_gb": float(probe.get("disk_free_gb") or 0),
         "nics_mbps": probe.get("nics_mbps") or [],
+        "tools": probe.get("tools") or {},
         "oomd_active": bool(probe.get("oomd_active")),
         "home": probe.get("home") or "<HOME>",
         "repo": probe.get("repo") or "<REPO>",
@@ -110,6 +111,13 @@ def warnings_for(catalog: dict, services: list[dict], nodes: dict) -> list[str]:
                 out.append("use a link of 2.5 GbE or faster between the PCs (direct cable preferred)")
         if choice["engine"] == "maya-ds4" and any(node["oomd_active"] for node in used):
             out.append("systemd-oomd is active: the DS4 preflight and launchers refuse to run with it")
+        if catalog["engines"][choice["engine"]].get("build_from_source"):
+            for node in used:
+                tools = node.get("tools") or {}
+                if tools:
+                    missing = [t for t in ("git", "cmake", "gcc", "nvcc") if not tools.get(t)]
+                    if missing:
+                        out.append(f"{node['name']}: building {choice['engine']} from source needs {', '.join(missing)}")
         if choice["tested"] == "none":
             out.append(f"{choice['id']} has not been run on real hardware: tell the user before relying on it")
         out += [note for note in choice["notes"] if note not in out]
