@@ -13,6 +13,7 @@ need_env MAYA_ROOT MODEL_DIR CUDA_ARCH
 PROBLEMS=0
 problem() { echo "PROBLEM: $*"; PROBLEMS=$((PROBLEMS + 1)); }
 
+export PATH="$PATH:/usr/local/cuda/bin"
 [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ] || problem "needs Linux x86-64"
 
 for tool in nvidia-smi nvcc g++ cmake git curl python3 sha256sum tee ssh rsync; do
@@ -35,7 +36,7 @@ PARENT="$MODEL_DIR"
 while [ ! -d "$PARENT" ]; do PARENT="$(dirname "$PARENT")"; done
 FREE_GB="$(df -BG --output=avail "$PARENT" | tail -n1 | tr -dc '0-9')"
 HAVE_GB=0
-[ ! -d "$MODEL_DIR" ] || HAVE_GB="$(du -s --apparent-size -BG "$MODEL_DIR" | cut -f1 | tr -dc '0-9')"
+[ ! -d "$MODEL_DIR" ] || HAVE_GB="$(du -sL --apparent-size -BG "$MODEL_DIR" | cut -f1 | tr -dc '0-9')"
 echo "disk free at $PARENT: ${FREE_GB} GB, already in MODEL_DIR: ${HAVE_GB} GB"
 [ "$((FREE_GB + HAVE_GB))" -ge 285 ] || problem "weights and index need about 285 GB on NVMe"
 

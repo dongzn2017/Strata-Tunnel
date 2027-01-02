@@ -1,7 +1,7 @@
 {
   "exe": "${MAYA_DS4_BIN}",
   "args": [
-    "--pack", "${MODEL_DIR}/maya-ds4",
+    "--pack", "${DS4_PACK}",
     "--remote-part", "${MAYA_BACK_IP}:${MAYA_PART_PORT}",
     "--max-context", "${MAYA_MAX_CONTEXT}",
     "--ssd-cache", "${MAYA_SSD_CACHE}",
@@ -11,7 +11,7 @@
     "--serve"
   ],
   "cwd": "${MAYA_ROOT}",
-  "tokenizer": "${MODEL_DIR}/maya-ds4/tokenizer",
+  "tokenizer": "${DS4_PACK}/tokenizer",
   "model_name": "${MAYA_MODEL_NAME}",
   "thinking_budget": "${MAYA_THINKING_BUDGET:int}",
   "model_label": "DeepSeek-V4.1-Flash-1214 Maya-XS (dual GPU, v1.2.48)",

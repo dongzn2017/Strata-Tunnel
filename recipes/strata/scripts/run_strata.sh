@@ -24,7 +24,12 @@ if [ -z "${STRATA_CONFIG:-}" ]; then
   [ "${#configs[@]}" -eq 1 ] || die "set STRATA_CONFIG to one run config; found: ${configs[*]:-none, run setup_strata.sh}"
   STRATA_CONFIG="${configs[0]}"
 fi
-OUT="${STRATA_CONFIG%.json}.st.json"
+if [ -n "${STRATA_RUNTIME_DIR:-}" ]; then
+  mkdir -p "$STRATA_RUNTIME_DIR"
+  OUT="$STRATA_RUNTIME_DIR/$(basename "${STRATA_CONFIG%.json}").st.json"
+else
+  OUT="${STRATA_CONFIG%.json}.st.json"
+fi
 "$PY" "$SCRIPT_DIR/render_config.py" "$STRATA_CONFIG" "$OUT"
 
 cd "$STRATA_HOME"

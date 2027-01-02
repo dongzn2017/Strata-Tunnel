@@ -824,6 +824,15 @@ class TestLaunchers(unittest.TestCase):
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         self.assertEqual((cfg["thinking_budget"], cfg["reasoning_effort"]), (8192, "high"))
 
+        # Decoupled runtime dir + custom DS4_PACK keep MAYA_ROOT untouched.
+        rt_dir = self.dir / "runtime-ds4"
+        alt_pack = self.dir / "runtime-ds4/maya-ds4"
+        self.file("runtime-ds4/maya-ds4/ds4.txt")
+        self.args_of(script, {**base, "MAYA_RUNTIME_DIR": rt_dir.as_posix(), "DS4_PACK": alt_pack.as_posix()})
+        rt_cfg = json.loads((rt_dir / "ds4_front.json").read_text(encoding="utf-8"))
+        self.check(rt_cfg["args"], {"--pack": alt_pack.as_posix()})
+        self.assertEqual(rt_cfg["tokenizer"], alt_pack.as_posix() + "/tokenizer")
+
     def from_config(self, recipe: str, script: str, overrides: dict, injected: dict) -> list[str]:
         """Source config.example.env, point it at stubs, then launch as a manual start would."""
         local = self.file("overrides.env", "".join(f"{k}='{v}'\n" for k, v in overrides.items()))

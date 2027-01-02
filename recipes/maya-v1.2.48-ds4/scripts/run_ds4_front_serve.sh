@@ -19,6 +19,7 @@ if ! is_loopback "$MAYA_HTTP_HOST"; then
 fi
 
 export MAYA_DS4_BIN="${MAYA_DS4_BIN:-$(build_dir)/maya-ds4}"
+export DS4_PACK="${DS4_PACK:-$MODEL_DIR/maya-ds4}"
 export LD_LIBRARY_PATH="${MAYA_CUDA_LIB_DIR:-${LD_LIBRARY_PATH:-}}"
 export MAYA_PART_PORT="${MAYA_PART_PORT:-19090}"
 export MAYA_MAX_CONTEXT="${ST_CONTEXT:-${MAYA_MAX_CONTEXT:-131072}}"
@@ -72,14 +73,16 @@ export MAYA_DS4_SKIP_KEEP_MIN="${MAYA_DS4_SKIP_KEEP_MIN:-4}"
 PY="$(python_bin)"
 [ -x "$PY" ] || die "no venv at $PY; run build_maya_ds4.sh first"
 [ -x "$MAYA_DS4_BIN" ] || die "no binary at $MAYA_DS4_BIN; run build_maya_ds4.sh with this node's CUDA_ARCH"
-[ -f "$MODEL_DIR/maya-ds4/ds4.txt" ] || die "no model index; run pack_model.sh first"
+[ -f "$DS4_PACK/ds4.txt" ] || die "no model index at $DS4_PACK; run pack_model.sh first"
 # The engine imports these only when a picture arrives, so check before serving.
 "$PY" -c 'import jinja2, regex, numpy, PIL, jsonschema' || die "run: $PY -m pip install -r $RECIPE_DIR/requirements.txt"
 
 if [ -z "${DS4_SERVE_CONFIG:-}" ]; then
   need_env MAYA_BACK_IP
   export MAYA_BACK_IP
-  DS4_SERVE_CONFIG="$MAYA_ROOT/ds4_front.json"
+  RUNTIME_DIR="${MAYA_RUNTIME_DIR:-$MAYA_ROOT}"
+  mkdir -p "$RUNTIME_DIR"
+  DS4_SERVE_CONFIG="$RUNTIME_DIR/ds4_front.json"
   "$PY" "$RECIPE_DIR/scripts/render_config.py" "$RECIPE_DIR/ds4_front.example.json" "$DS4_SERVE_CONFIG"
 fi
 # The default output length has no serve flag; the server reads it from this file beside the config.
