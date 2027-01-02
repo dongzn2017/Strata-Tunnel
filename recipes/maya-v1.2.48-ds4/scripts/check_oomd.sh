@@ -13,7 +13,7 @@ echo "systemd-oomd: service=${ACTIVE:-unknown}, socket=${SOCKET:-unknown}"
 
 if [ "$ACTIVE" = "active" ] || [ "$SOCKET" = "active" ]; then
   echo "WARNING: systemd-oomd is active and may kill the engine during the expert preload." >&2
-  echo "Ask the machine owner, then: sudo systemctl disable --now systemd-oomd systemd-oomd.socket" >&2
+  echo "Ask the machine owner, then: sudo systemctl stop systemd-oomd.socket systemd-oomd && sudo systemctl disable systemd-oomd.socket systemd-oomd" >&2
   exit 1
 fi
 echo "OK: systemd-oomd is inactive."
