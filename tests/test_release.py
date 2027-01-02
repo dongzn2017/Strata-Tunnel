@@ -436,7 +436,7 @@ class TestPlanner(unittest.TestCase):
         old_glibc = plan.recommend([machine(mib=12227, cap="12.0", ram=62.4, glibc="2.35")])
         self.assertEqual(ids(old_glibc)[0], "polystrata-qwen4")
         self.assertFalse([i for i in ids(old_glibc) if i.startswith(("basalt", "maya2"))])
-        self.assertIn("glibc 2.35 < 2.38", " ".join(old_glibc["rejected"]["maya2-nemochonk-s"]))
+        self.assertIn("glibc 2.35 < 2.38", " ".join(old_glibc["rejected"]["maya2-mistral5-s"]))
         self.assertEqual(ids(plan.recommend([machine(system="windows")])), [])
         small = plan.recommend([BOX_5070, machine(name="gpu-back", mib=8192)])
         self.assertNotIn("maya-ds4-dual", ids(small))
@@ -714,13 +714,13 @@ class TestLaunchers(unittest.TestCase):
         self.assertNotEqual(self.launch(script, {**back, "RPC_BIND": "0.0.0.0"}).returncode, 0)
 
     def test_mayaengine(self):
-        env = {**self.env_of([BOX_5070], "maya2-nemochonk-s"), "MAYA_BIN": self.stub("maya"),
+        env = {**self.env_of([BOX_5070], "maya2-mistral5-s"), "MAYA_BIN": self.stub("maya"),
                "MAYA_DATA_DIR": (self.dir / "data").as_posix(), "MODEL_PATH": self.file("m.gguf"),
                "PYTHON_BIN": pathlib.Path(sys.executable).as_posix()}
         script = "recipes/maya-v2-single/scripts/run_maya_serve.sh"
         args = self.args_of(script, env)
         self.check(args, {"--model": "nemochonk", "--max-context": "65536", "--port": "8080", "--drafting": "off"})
-        self.assertNotIn("--kv", args)      # nemochonk rejects q8
+        self.assertNotIn("--kv", args)      # Mistral 5 Nano (upstream key: nemochonk) rejects q8 in v2.0.3
         self.assertNotIn("--config", args)
         settings_path = self.dir / "data/config/server_settings.json"
         self.assertEqual(json.loads(settings_path.read_text(encoding="utf-8"))["thinking_budget"], 4096)
@@ -918,7 +918,7 @@ class TestStage(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("/releases/download/v0.12.0/", run.stdout)
         self.assertIn("/resolve/e986e975935d96b01f491dd9f9bf4ca9dce112d5/", run.stdout)
-        maya = subprocess.run([sys.executable, str(ROOT / "agent/stage.py"), "maya2-nemochonk-s", "--dry-run"],
+        maya = subprocess.run([sys.executable, str(ROOT / "agent/stage.py"), "maya2-mistral5-s", "--dry-run"],
                               capture_output=True, text=True, timeout=60)
         self.assertIn("maya-engine-2.0.3-linux-x86_64.sh.sig", maya.stdout)
         unknown = subprocess.run([sys.executable, str(ROOT / "agent/stage.py"), "nope", "--dry-run"],

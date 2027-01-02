@@ -246,7 +246,7 @@
       "notes": []
     },
     {
-      "id": "maya2-nemochonk-s",
+      "id": "maya2-mistral5-s",
       "engine": "mayaengine",
       "model": "Mistral 5 Nano (Maya-S)",
       "model_id": "nemochonk",
@@ -263,7 +263,7 @@
         {"node": "head", "session": "maya", "script": "recipes/maya-v2-single/scripts/run_maya_serve.sh", "wait_port": 8080,
          "env": {"MAYA_INSTALLER": "{deploy}/mayaengine-v2.0.3/maya-engine-2.0.3-linux-x86_64.sh", "MAYA_DATA_DIR": "{deploy}/maya-data-v2.0.3", "MAYA_BIN": "{home}/.local/bin/maya", "MODEL_PATH": "{deploy}/models/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF/Maya-S/NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf", "MAYA_DRAFTING": "off"}}
       ],
-      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more.", "v2.0.3 known limit: Mistral 5 Nano Q8 KV cache is planned for v2.0.4 (use f16/f32); single-card Blackwell still prefers Basalt v0.12.0."]
+      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more.", "v2.0.3 known limit: Mistral 5 Nano Q8 KV cache is planned for v2.0.4 (use f16/f32); single-card Blackwell still prefers Basalt v0.12.0.", "Upstream MayaEngine v2.0.3 built-in model_id and HF repo keep the upstream codename 'nemochonk' for Mistral 5 Nano."]
     },
     {
       "id": "maya2-hy4-xs",

@@ -2,7 +2,7 @@
 
 | Catalog id | Model | RAM |
 | --- | --- | --- |
-| `maya2-nemochonk-s` | Mistral 5 Nano Maya-S | 48 GB+ |
+| `maya2-mistral5-s` | Mistral 5 Nano Maya-S | 48 GB+ |
 | `maya2-hy4-xs` | Hy4.1-Flash Maya-XS (108 GB on disk) | 64 GB+ |
 
 Pinned to [mw00/MayaEngine](https://github.com/mw00/MayaEngine) **`v2.0.3`** (commit `326a3ea`;
@@ -41,7 +41,7 @@ upstream source (`maya_app/cli.py`, `maya_app/serve/http_server.py`, `maya_app/s
 ## Run
 
 ```bash
-python3 agent/stage.py maya2-nemochonk-s
+python3 agent/stage.py maya2-mistral5-s
 eval "$(python3 agent/profiles.py env profile.toml --step 0)"
 recipes/maya-v2-single/scripts/install_maya.sh
 python3 agent/profiles.py exec profile.toml --step 0     # stays in the foreground
@@ -65,7 +65,7 @@ Checked against `v2.0.3` source:
   `thinking_budget` / `reasoning_budget` per request.
 - **`reasoning_effort`**: `v2.0.3` has **no server-level CLI flag or `server_settings.json` default**
   for `reasoning_effort`; pass it **per request** in the HTTP JSON body (`"low"` / `"high"` / `"max"`
-  on `nemochonk`; `"no_think"` / `"high"` on `hy4`).
+  on Mistral 5 Nano (upstream model id `nemochonk`); `"no_think"` / `"high"` on Hy4.1-Flash (`hy4`)).
 
 | Knob | Start | Direction and cost | Turned too far when |
 | --- | --- | --- | --- |

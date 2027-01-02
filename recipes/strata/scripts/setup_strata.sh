@@ -13,7 +13,7 @@ case "$STRATA_FAMILY" in
     # Without this the prebuilt engine comes from the latest release instead of the pinned one.
     export STRATA_POLY_PREBUILT_URL="${STRATA_POLY_PREBUILT_URL:-https://github.com/simplexai-labs/PolyStrata/releases/download/$TAG/}"
     ;;
-  nemochonk|glimmer)
+  nemochonk|glimmer)   # upstream Strata v0.2.47 --family keys: nemochonk (Mistral 5 Nano), glimmer (Muse-Glimmer)
     REPO=https://github.com/Niko1221/Strata.git
     TAG=v0.2.47
     COMMIT=03bfd7fa6b43cb5cde8f060b01ffb526eda0d7b3

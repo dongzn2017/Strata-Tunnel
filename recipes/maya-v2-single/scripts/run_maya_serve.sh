@@ -6,6 +6,7 @@ set -euo pipefail
 need_env MAYA_DATA_DIR MODEL_PATH
 reject_bind_args "$@"
 HOST="${BIND_HOST:-127.0.0.1}"
+# Upstream MayaEngine v2.0.3 built-in model key for Mistral 5 Nano is "nemochonk".
 MODEL="${ST_MODEL_ID:-${MAYA_MODEL:-nemochonk}}"
 [ "${ST_VISION:-off}" != on ] || die "this recipe runs text only; set vision = false"
 MAYA_BIN="${MAYA_BIN:-$HOME/.local/bin/maya}"
@@ -41,7 +42,7 @@ args=(serve --data-dir "$MAYA_DATA_DIR" --model "$MODEL" --model-path "$MODEL_PA
   --host "$HOST" --port "${ST_PORT:-${MAYA_HTTP_PORT:-8080}}"
   --max-context "${ST_CONTEXT:-${MAYA_MAX_CONTEXT:-65536}}"
   --drafting "${MAYA_DRAFTING:-off}" --ready-timeout "${MAYA_READY_TIMEOUT:-600}")
-# No KV format by default: nemochonk accepts only f16 or f32.
+# No KV format by default: Mistral 5 Nano (upstream key: nemochonk) accepts only f16 or f32 in v2.0.3.
 add_opt() { [ -z "${!2:-}" ] || args+=("$1" "${!2}"); }
 add_opt --kv MAYA_KV
 add_opt --vram-reserve-mib MAYA_VRAM_RESERVE_MIB
