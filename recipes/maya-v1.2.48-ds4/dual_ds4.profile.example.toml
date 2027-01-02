@@ -45,12 +45,18 @@ MAYA_PART_PORT = "19090"
 MAYA_BACK_IP = "<BACK_NODE_IP>"
 MAYA_SSD_CACHE = "44"
 MAYA_DSPARK = "on"
+# LAN direct access (option B in PROFILE_SPEC.md): uncomment both and switch base_url below.
+# BIND_HOST = "0.0.0.0"
+# API_KEY_FILE = "<FRONT_HOME>/.config/strata-tunnel/api.key"
 
 [[profiles.dual_ds4.endpoints]]
 role = "primary"
 model_id = "ds4-1214-maya-xs"
 base_url = "http://127.0.0.1:8080"
+# base_url = "http://<FRONT_NODE_IP>:8080"
 context = 131072
 output = 16384
 vision = false
 thinking_budget = 4096
+# Optional soft prompt hint (omitted by default): "none" | "low" | "medium" | "high" | 1..100.
+# reasoning_effort = "high"

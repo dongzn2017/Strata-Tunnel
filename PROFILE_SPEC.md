@@ -29,8 +29,9 @@
 | | `model_id` | `/v1/models` 应返回的名字 |
 | | `base_url` | 客户端访问地址，必须带端口 |
 | | `context` | 上下文长度，≥65536 |
-| | `output` | 缺省最大输出（即 max_output），≥16384 |
-| | `thinking_budget` **新增** | 思考预算，≥4096，且 ≤ `output` |
+| | `output` | 缺省最大输出（即 max_output），≥16384，且 `< context` |
+| | `thinking_budget` **新增（可选）** | 可选整数，省略或 `0` = 不限制（自由思考）；仅 `> 0` 时由支持原生硬截断的引擎生效（当前仅 Project Maya 全系，基准默认 `4096`，且须 `≤ output`） |
+| | `reasoning_effort` **新增（可选）** | 可选字符串（`"none"` / `"low"` / `"medium"` / `"high"`）或整数 `1..100`，默认省略 |
 | | `vision` | 是否读图 |
 | `[[profiles.X.tunnels]]` | `host`、`remote`、`local` | 可选；由中控或用户建立 SSH 隧道 |
 
@@ -51,7 +52,8 @@
 | `ST_MODEL_ID` | 端点 `model_id` |
 | `ST_CONTEXT` | 端点 `context` |
 | `ST_MAX_OUTPUT` | 端点 `output` |
-| `ST_THINKING_BUDGET` | 端点 `thinking_budget` |
+| `ST_THINKING_BUDGET` | 端点 `thinking_budget`（仅在端点设置该字段时注入；省略时不注入） |
+| `ST_REASONING_EFFORT` | 端点 `reasoning_effort`（仅在端点设置该字段时注入；省略时不注入） |
 | `ST_VISION` | 端点 `vision`（`on` / `off`） |
 | `ST_PORT` | 该步的 `wait_port` |
 
@@ -113,10 +115,16 @@ python3 agent/profiles.py verify profile.toml            # 用 /v1/models 核对
 `exec` 只在本机执行，不做 SSH；后端步骤请在后端机器上运行。`verify` 的密钥依次取自环境变量
 （`ST_API_KEY` 等）、`API_KEY_FILE`、该端点步骤的 `API_KEY_FILE`。需要 Python 3.11+，或 3.10 加 `tomli`。
 
+## 思考截断策略（仅 Maya 原生，不写 MCP / 代理）
+
+- **仅对 Project Maya 全系（`maya-ds4` v1.2.48 与 `mayaengine` v2.0.3）启用原生思考硬截断**：DS4 等深度 RL 模型写代码容易过度思考内耗，基准默认 `thinking_budget = 4096`（设 `0` 或省略可放开为自由思考）。
+- **Basalt / Strata / PolyStrata / `llama.cpp` 严禁截断，保持自由思考**：这类模型思考轻快，需要完整思考保障质量；`plan.py` 不会为它们写入 `thinking_budget`，启动脚本也不注入任何思考截断参数。
+- **不引入外部 MCP 或 SSE 拦截代理**：全部仅复用引擎原生配置与请求体参数。
+
 ## 真值以 `/v1/models` 为准
 
 `model_id`、实际上下文和多模态能力以运行中的服务为准，与 profile 不符时中控应显示 **Mismatch**。
-`output`、`thinking_budget` 和调优旋钮只存在于 profile。
+`output`、`thinking_budget`、`reasoning_effort` 和调优旋钮只存在于 profile。
 
 | 引擎 | id | 上下文（`meta.n_ctx`） | 模态 |
 | --- | --- | --- | --- |
@@ -127,10 +135,10 @@ python3 agent/profiles.py verify profile.toml            # 用 /v1/models 核对
 
 ## 各引擎怎么落实下限
 
-| 引擎 | `context` | `output`（缺省最大输出） | `thinking_budget` |
+| 引擎 | `context` | `output`（缺省最大输出） | `thinking_budget` / `reasoning_effort` |
 | --- | --- | --- | --- |
-| Maya v1.2.48 | 启动参数 | `*.shared-settings.json` | 渲染进配置 |
-| Basalt | `--max-context` | 服务端无缺省上限：不传 `max_tokens` 时用剩余上下文 | `--reasoning-budget-tokens` |
-| Strata / PolyStrata | 改写运行配置里的 `--max-context` / `--ctx` | `*.shared-settings.json` | 配置键 |
-| llama.cpp | `-c`（`-np 1`） | `-n` | `--reasoning-budget` |
-| MayaEngine v2.0.3 | `--max-context` | **无法在服务端设置**：缺省 256，客户端必须传 `max_tokens`（≥16384） | `server_settings.json` |
+| Maya v1.2.48 | 启动参数 | `*.shared-settings.json` | 渲染进 `ds4_front.json`（默认 `4096`，`0` 显式放开）；`reasoning_effort` 校验后按 number/string 写入 |
+| MayaEngine v2.0.3 | `--max-context` | **无法在服务端设置**：缺省 256，客户端必须传 `max_tokens`（≥16384） | `thinking_budget` 写入 `server_settings.json`（默认 `4096`，`0` 放开）；`reasoning_effort` 仅按请求体传入 |
+| Basalt | `--max-context` | 服务端无缺省上限：不传 `max_tokens` 时用剩余上下文 | **不截断（自由思考）**：省略 `thinking_budget`，不注入 `--reasoning-budget-tokens` |
+| Strata / PolyStrata | 改写运行配置里的 `--max-context` / `--ctx` | `*.shared-settings.json` | **不截断（自由思考）**：省略 `thinking_budget`，不写入 `reasoning_budget_tokens` |
+| llama.cpp | `-c`（`-np 1`） | `-n` | **不截断（自由思考）**：省略 `thinking_budget`，不注入 `--reasoning-budget` |

@@ -47,6 +47,7 @@ STRATA_VRAM_RESERVE_MIB = "768"
 # BIND_HOST = "0.0.0.0"
 # API_KEY_FILE = "<BACK_HOME>/.config/strata-tunnel/api.key"
 
+# Non-Maya engines (Basalt / PolyStrata) omit thinking_budget to keep free thinking.
 [[profiles.dual_agent.endpoints]]
 role = "primary"
 model_id = "mistral-5-nano"
@@ -55,7 +56,6 @@ base_url = "http://127.0.0.1:8080"
 context = 131072
 output = 16384
 vision = false
-thinking_budget = 4096
 
 [[profiles.dual_agent.endpoints]]
 role = "subagent"
@@ -65,7 +65,6 @@ base_url = "http://127.0.0.1:8081"
 context = 131072
 output = 16384
 vision = false
-thinking_budget = 4096
 
 # Option A only. The sub-agent listens on the back PC's loopback; from the front PC:
 #   ssh -N -L 127.0.0.1:8081:127.0.0.1:8081 <BACK_NODE_HOST>

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """render_config.py BASE OUT: copy the run config that setup wrote and apply the profile values.
 
-BASE is only read. OUT gets the context, knobs, model id and thinking budget; the default output
-length goes to OUT's shared-settings file, which the server reads at start.
+BASE is only read. OUT gets the context, knobs and model id (no thinking truncation: Strata and
+PolyStrata keep free thinking); the default output length goes to OUT's shared-settings file, which
+the server reads at start.
 """
 import json
 import os
@@ -41,7 +42,8 @@ def render(base: dict, env) -> dict:
     model_id = pick(env, "ST_MODEL_ID", "STRATA_MODEL_ID", "")
     if model_id:
         config["model_name"] = model_id
-    config["reasoning_budget_tokens"] = int(pick(env, "ST_THINKING_BUDGET", "STRATA_THINKING_BUDGET", "4096"))
+    # Non-Maya engines keep free thinking: never inject reasoning_budget_tokens.
+    config.pop("reasoning_budget_tokens", None)
     return config
 
 

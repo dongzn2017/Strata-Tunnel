@@ -87,11 +87,13 @@ def blockers(catalog: dict, choice: dict, head: dict, peer: dict | None = None) 
 def service(catalog: dict, role: str, choice: dict, node_key: str, node: dict) -> dict:
     engine = catalog["engines"][choice["engine"]]
     context = next(tokens for min_vram, tokens in choice["context"] if node["vram_gb"] >= min_vram)
-    return {"role": role, "choice": choice["id"], "node": node_key, "engine": engine["name"],
+    item = {"role": role, "choice": choice["id"], "node": node_key, "engine": engine["name"],
             "version": engine["version"], "recipe": engine["recipe"], "model": choice["model"],
             "model_id": choice["model_id"], "tested": choice["tested"], "context": context,
-            "output": catalog["floor"]["output"], "thinking_budget": catalog["floor"]["thinking_budget"],
-            "port": PORTS[role]}
+            "output": catalog["floor"]["output"], "port": PORTS[role]}
+    if engine.get("native_thinking_budget"):
+        item["thinking_budget"] = catalog["floor"]["thinking_budget"]
+    return item
 
 
 def warnings_for(catalog: dict, services: list[dict], nodes: dict) -> list[str]:
@@ -203,9 +205,12 @@ def build_profile(plan: dict, nodes: dict, catalog: dict | None = None, lan: boo
                           "cmd": f'exec "$ST_REPO/{step["script"]}"', "wait_port": port, "env": env})
             sessions[where].append(session)
         address = addresses[svc["node"]] if lan else "127.0.0.1"
-        endpoints.append({"role": svc["role"], "model_id": svc["model_id"],
-                          "base_url": f"http://{address}:{svc['port']}", "context": svc["context"],
-                          "output": svc["output"], "vision": False, "thinking_budget": svc["thinking_budget"]})
+        endpoint = {"role": svc["role"], "model_id": svc["model_id"],
+                    "base_url": f"http://{address}:{svc['port']}", "context": svc["context"],
+                    "output": svc["output"], "vision": False}
+        if "thinking_budget" in svc:
+            endpoint["thinking_budget"] = svc["thinking_budget"]
+        endpoints.append(endpoint)
         if svc["node"] == "peer" and not lan:
             tunnels.append({"host": steps[-1]["host"], "remote": svc["port"], "local": svc["port"]})
     profile = {"desc": ", ".join(f"{s['model']} on {s['engine']} {s['version']} ({s['role']})" for s in plan["services"]),

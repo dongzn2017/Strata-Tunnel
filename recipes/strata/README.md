@@ -14,10 +14,13 @@ example on an RTX 3060).
 **Neither engine splits one model across two PCs.** For two PCs running one model, see
 [rpc-llamacpp](rpc-llamacpp/README.md).
 
-Status: the PolyStrata Qwen4 values (256K, `q8_0`, reserve 768) were run on an RTX 3060 12 GB with
-32 GB RAM in an earlier release of this project. These scripts have not been run on real hardware.
-For Mistral 5 Nano and Muse the setup flags and config keys are checked against the v0.2.47 source;
-`TODO(verify-on-host)`: their first install and launch.
+Status: PolyStrata `poly.14` Qwen4 has real-host records on a 12 GB Ampere + 32 GB RAM PC (both at
+256K with `res=512`, `threads=6`, lookup=3 / pin-workers, and earlier with `q8_0`, `res=768`,
+`DFlash2`). Strata Mistral 5 Nano Ultra has a 12 GB Blackwell + 64 GB RAM record on earlier
+`v0.2.42` (256K, DMTP5, `cpu=8`, CPU vision). Thinking stays **uncapped (free thinking)** — neither
+Strata nor PolyStrata injects `reasoning_budget_tokens`. `TODO(verify-on-host)`: first install and
+launch on pinned `Strata v0.2.47` (Mistral 5 Nano and Muse) and fresh smoke run of these wrapper
+scripts.
 
 ## Run
 
@@ -41,8 +44,8 @@ in the step env, or use `plan.py --lan`. An address beyond loopback without a ke
 | --- | --- | --- | --- |
 | endpoint `context` | 128K (12 GB), 256K (24 GB) | longer history; more KV | out of memory at load, fewer experts on the card |
 | `STRATA_KV` | `q8_0` (Qwen4); Mistral `bf16`, Muse `auto` | fewer bits save VRAM; precision drops | worse answers late in long sessions |
-| `STRATA_VRAM_RESERVE_MIB` (Qwen4) | 768 | lower puts more experts on the card | `out of memory`: raise to 1024 |
-| `STRATA_THREADS` (Qwen4) | unset | CPU expert threads; the 3060 run used 5 on a 6-core CPU | lower tok/s than unset |
+| `STRATA_VRAM_RESERVE_MIB` (Qwen4) | 768 | lower puts more experts on the card (12 GB Ampere `poly.14` reference: `512`) | `out of memory`: raise to 1024 |
+| `STRATA_THREADS` (Qwen4) | unset | CPU expert threads (12 GB Ampere `poly.14` reference: `6`, or `5` on a 6-core CPU) | lower tok/s than unset |
 | `STRATA_DRAFTER=dflash2` | unset | Qwen4 only: extra drafter (790 MB download, more VRAM), used by `setup_strata.sh` | decode not faster, or out of memory |
 | `STRATA_IDLE_UNLOAD` | 0 | seconds of idle before the model unloads; 0 keeps it | first request after idle is slow |
 

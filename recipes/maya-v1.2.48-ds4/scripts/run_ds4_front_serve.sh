@@ -22,7 +22,42 @@ export MAYA_DS4_BIN="${MAYA_DS4_BIN:-$(build_dir)/maya-ds4}"
 export LD_LIBRARY_PATH="${MAYA_CUDA_LIB_DIR:-${LD_LIBRARY_PATH:-}}"
 export MAYA_PART_PORT="${MAYA_PART_PORT:-19090}"
 export MAYA_MAX_CONTEXT="${ST_CONTEXT:-${MAYA_MAX_CONTEXT:-131072}}"
-export MAYA_THINKING_BUDGET="${ST_THINKING_BUDGET:-${MAYA_THINKING_BUDGET:-4096}}"
+
+# Native thinking truncation: ST_THINKING_BUDGET > THINKING_BUDGET > MAYA_THINKING_BUDGET > 4096.
+# Explicit 0 or empty writes "thinking_budget": 0 so v1.2.48 disables truncation (instead of defaulting to 32768).
+if [ -n "${ST_THINKING_BUDGET+x}" ]; then
+  _tb="$ST_THINKING_BUDGET"
+elif [ -n "${THINKING_BUDGET+x}" ]; then
+  _tb="$THINKING_BUDGET"
+elif [ -n "${MAYA_THINKING_BUDGET+x}" ]; then
+  _tb="$MAYA_THINKING_BUDGET"
+else
+  _tb="4096"
+fi
+if [ -z "$_tb" ] || [ "$_tb" = "0" ]; then
+  export MAYA_THINKING_BUDGET="0"
+elif [[ "$_tb" =~ ^[0-9]+$ ]]; then
+  export MAYA_THINKING_BUDGET="$((10#$_tb))"
+else
+  die "invalid THINKING_BUDGET='$_tb': must be empty or a non-negative integer"
+fi
+
+# Optional soft prompt hint: none | low | medium | high | integer 1..100 (empty = omit).
+_re="${ST_REASONING_EFFORT:-${REASONING_EFFORT:-${MAYA_REASONING_EFFORT:-}}}"
+if [ -n "$_re" ]; then
+  case "$_re" in
+    none|low|medium|high) ;;
+    *)
+      if [[ "$_re" =~ ^[0-9]+$ ]] && [ "$((10#$_re))" -ge 1 ] && [ "$((10#$_re))" -le 100 ]; then
+        _re="$((10#$_re))"
+      else
+        die "invalid REASONING_EFFORT='$_re': allowed values are none, low, medium, high, or integer 1..100 (for token caps use THINKING_BUDGET)"
+      fi
+      ;;
+  esac
+fi
+export MAYA_REASONING_EFFORT="$_re"
+
 export MAYA_MODEL_NAME="${ST_MODEL_ID:-ds4-1214-maya-xs}"
 MAYA_MAX_OUTPUT="${ST_MAX_OUTPUT:-${MAYA_MAX_OUTPUT:-16384}}"
 export MAYA_SSD_CACHE="${MAYA_SSD_CACHE:-44}"

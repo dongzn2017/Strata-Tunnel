@@ -14,8 +14,10 @@ pack revisions in [catalog.json](../../catalog/catalog.json).
 24.04 yes, 22.04 no), [uv](https://docs.astral.sh/uv/), and cuBLAS 13 on the loader path (`ldconfig`,
 or `LD_LIBRARY_PATH` in the step env).
 
-Status: the maintainer runs v0.12.0 with Qwen4, Mistral 5 Nano and the Hy4.1 STQ pack. The values
-here are conservative defaults, and these launch scripts have not been run yet.
+Status: the maintainer runs `v0.12.0` on a 12 GB Blackwell + 64 GB RAM host with Qwen4, Mistral 5
+Nano, and Hy4.1 STQ. The defaults below stay conservative (128K context, vision off, higher VRAM
+reserve); verified tuning references are listed in the playbook. Thinking stays **uncapped (free
+thinking)** — Basalt never injects `--reasoning-budget-tokens`.
 
 ## Run
 
@@ -46,7 +48,18 @@ Change one knob at a time, in `profile.toml` only.
 | `BASALT_PLE_IO` | `direct` | `ram` keeps the Qwen4 n-gram table (about 11 GiB) in RAM instead of reading it from SSD | `free -h` near zero, swapping |
 | `BASALT_KV_RESIDENT` | unset | keep only part of the KV in VRAM | slower long-context prefill |
 | `BASALT_DRAFTER`, `BASALT_SPEC` | unset | choose the drafter and its window; `BASALT_SPEC=0` turns drafting off | decode is not faster than with drafting off |
+| `BASALT_MEDIA_CACHE` | `off` | `on` enables `--media-cache` (reuses encoded image embeddings with `--vision dynamic`) | high RAM use with many images |
 | `BASALT_POOL_WORKERS` | unset | CPU expert threads; automatic by default | lower tok/s than unset |
+
+### Verified 12 GB Blackwell + 64 GB RAM reference runs (`v0.12.0`)
+
+Keep the conservative defaults for first boot, then step up one knob at a time:
+
+| Model | Context | Key overrides |
+| --- | --- | --- |
+| Qwen4-35B-A3B NVFP4 | 256K | `BASALT_SPEC=12` (DFlash2), `BASALT_VRAM_RESERVE_MIB=160`, `vision = true` (`--vision dynamic`) |
+| Mistral 5 Nano MXFP4 | 256K | `BASALT_KV=int8`, `vision = true`, `BASALT_MEDIA_CACHE=on` |
+| Hy4.1-Flash STQ 3.0 bpw | 128K | `BASALT_KV=fp8`, DFly2.1 drafter, `vision = true` (0 SSD expert spillover) |
 
 Watch: the startup log (expert placement), `nvidia-smi`, `free -h`, and
 `curl -s 'http://127.0.0.1:8080/metrics?format=prometheus'` (`basalt_ram_experts_bytes`,

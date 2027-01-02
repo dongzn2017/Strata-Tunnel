@@ -20,7 +20,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLACEHOLDER = re.compile(r"<[A-Z][A-Z0-9_]*>")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Derived from the endpoint and the step, so a step's env table may not set them.
-INJECTED = ("ST_MODEL_ID", "ST_CONTEXT", "ST_MAX_OUTPUT", "ST_THINKING_BUDGET", "ST_VISION", "ST_PORT")
+INJECTED = ("ST_MODEL_ID", "ST_CONTEXT", "ST_MAX_OUTPUT", "ST_THINKING_BUDGET", "ST_REASONING_EFFORT",
+            "ST_VISION", "ST_PORT")
+REASONING_EFFORT_WORDS = ("none", "low", "medium", "high")
 ROLES = {"single-model": ["primary"], "dual-agent": ["primary", "subagent"]}
 KEY_VARS = ("ST_API_KEY", "MAYA_API_KEY", "STRATA_API_KEY", "LLAMA_API_KEY")
 
@@ -79,11 +81,23 @@ def validate(data: dict, allow_placeholders: bool = False) -> list[str]:
                 bad(f"{role}: fill in the <...> placeholder in base_url")
             if not isinstance(ep.get("vision"), bool):
                 bad(f"{role}: vision must be true or false")
-            wrong = [key for key in limits if type(ep.get(key)) is not int or ep[key] < limits[key]]
+            wrong = [key for key in ("context", "output") if type(ep.get(key)) is not int or ep[key] < limits[key]]
             for key in wrong:
                 bad(f"{role}: {key} must be an integer >= {limits[key]}")
-            if not wrong and not ep["thinking_budget"] <= ep["output"] < ep["context"]:
-                bad(f"{role}: needs thinking_budget <= output < context")
+            if not wrong and not ep["output"] < ep["context"]:
+                bad(f"{role}: needs output < context")
+            if "thinking_budget" in ep:
+                tb = ep["thinking_budget"]
+                if type(tb) is not int or tb < 0:
+                    bad(f"{role}: thinking_budget must be an integer >= 0 (0 or omitted = unlimited)")
+                elif not wrong and tb > ep["output"]:
+                    bad(f"{role}: needs thinking_budget <= output")
+            if "reasoning_effort" in ep:
+                re_val = ep["reasoning_effort"]
+                valid_str = isinstance(re_val, str) and re_val in REASONING_EFFORT_WORDS
+                valid_int = type(re_val) is int and 1 <= re_val <= 100
+                if not (valid_str or valid_int):
+                    bad(f"{role}: reasoning_effort must be one of {', '.join(REASONING_EFFORT_WORDS)} or an integer 1..100")
         if mode == "dual-agent" and len(set(ports.values())) != 2:
             bad("dual-agent endpoints need two different ports")
         if not steps:
@@ -113,9 +127,14 @@ def validate(data: dict, allow_placeholders: bool = False) -> list[str]:
 def step_env(profile: dict, number: int) -> dict:
     step = profile["steps"][number]
     ep = next(e for e in profile["endpoints"] if e["role"] == step["role"])
-    return {**step.get("env", {}), "ST_MODEL_ID": ep["model_id"], "ST_CONTEXT": str(ep["context"]),
-            "ST_MAX_OUTPUT": str(ep["output"]), "ST_THINKING_BUDGET": str(ep["thinking_budget"]),
-            "ST_VISION": "on" if ep["vision"] else "off", "ST_PORT": str(step["wait_port"])}
+    env = {**step.get("env", {}), "ST_MODEL_ID": ep["model_id"], "ST_CONTEXT": str(ep["context"]),
+           "ST_MAX_OUTPUT": str(ep["output"]), "ST_VISION": "on" if ep["vision"] else "off",
+           "ST_PORT": str(step["wait_port"])}
+    if "thinking_budget" in ep:
+        env["ST_THINKING_BUDGET"] = str(ep["thinking_budget"])
+    if "reasoning_effort" in ep:
+        env["ST_REASONING_EFFORT"] = str(ep["reasoning_effort"])
+    return env
 
 
 def _key(key: str) -> str:

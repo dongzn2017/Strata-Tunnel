@@ -13,9 +13,27 @@ MAYA_BIN="${MAYA_BIN:-$HOME/.local/bin/maya}"
 [ -f "$MODEL_PATH" ] || die "no model at $MODEL_PATH; run agent/stage.py"
 PY="${PYTHON_BIN:-python3}"
 
-# The thinking budget has no serve flag; it is read from server_settings.json.
+# Native thinking truncation (Maya only): v2.0.3 has no serve CLI flag for thinking_budget;
+# it reads "thinking_budget" from server_settings.json (0 disables server-side truncation).
+# Note: v2.0.3 has no server CLI/config default for reasoning_effort (per-request HTTP body only).
+if [ -n "${ST_THINKING_BUDGET+x}" ]; then
+  _tb="$ST_THINKING_BUDGET"
+elif [ -n "${THINKING_BUDGET+x}" ]; then
+  _tb="$THINKING_BUDGET"
+elif [ -n "${MAYA_THINKING_BUDGET+x}" ]; then
+  _tb="$MAYA_THINKING_BUDGET"
+else
+  _tb="4096"
+fi
+if [ -z "$_tb" ] || [ "$_tb" = "0" ]; then
+  _tb="0"
+elif [[ "$_tb" =~ ^[0-9]+$ ]]; then
+  _tb="$((10#$_tb))"
+else
+  die "invalid THINKING_BUDGET='$_tb': must be empty or a non-negative integer"
+fi
 "$PY" "$COMMON_DIR/merge_json.py" "${MAYA_CONFIG_DIR:-$MAYA_DATA_DIR/config}/server_settings.json" \
-  "thinking_budget:int=${ST_THINKING_BUDGET:-${MAYA_THINKING_BUDGET:-4096}}"
+  "thinking_budget:int=$_tb"
 
 # ST_* from profile.toml wins, then MAYA_* (your shell), then the floor-level default.
 args=(serve --data-dir "$MAYA_DATA_DIR" --model "$MODEL" --model-path "$MODEL_PATH"

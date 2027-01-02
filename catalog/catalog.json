@@ -9,6 +9,7 @@
       "commit": "09a63c28966a905ba28752d74fd99a7ce970c961",
       "repo": "https://github.com/jesdga95/basalt",
       "recipe": "recipes/basalt",
+      "native_thinking_budget": false,
       "asset": {
         "url": "https://github.com/jesdga95/basalt/releases/download/v0.12.0/basalt-v0.12.0-linux-x64.tar.gz",
         "sha256": "c8366c300cf896b3bf5221b9a15a52dae27735c1429af51ae7b4712e5f948244"
@@ -21,6 +22,7 @@
       "commit": "88dcc0ab182b7d8c4f74eea74d8712d57bbb4d9d",
       "repo": "https://github.com/simplexai-labs/PolyStrata",
       "recipe": "recipes/strata",
+      "native_thinking_budget": false,
       "requires": {"compute_cap_min": "7.5", "driver": "580", "glibc": "2.34"}
     },
     "strata": {
@@ -29,6 +31,7 @@
       "commit": "03bfd7fa6b43cb5cde8f060b01ffb526eda0d7b3",
       "repo": "https://github.com/Niko1221/Strata",
       "recipe": "recipes/strata",
+      "native_thinking_budget": false,
       "requires": {"compute_cap_min": "7.5", "driver": "580"}
     },
     "llamacpp-rpc": {
@@ -37,6 +40,7 @@
       "commit": "3234c400b5191de9bab75da54f77ef7c700f6f34",
       "repo": "https://github.com/ggml-org/llama.cpp",
       "recipe": "recipes/strata/rpc-llamacpp",
+      "native_thinking_budget": false,
       "requires": {"compute_cap_min": "7.5"}
     },
     "mayaengine": {
@@ -44,7 +48,8 @@
       "version": "v2.0.3",
       "commit": "326a3eab2029a46bf57504e7dc8d19488a28eed9",
       "repo": "https://github.com/mw00/MayaEngine",
-      "recipe": "recipes/maya-v2.0.3-single",
+      "recipe": "recipes/maya-v2-single",
+      "native_thinking_budget": true,
       "asset": {
         "url": "https://github.com/mw00/MayaEngine/releases/download/v2.0.3/maya-engine-2.0.3-linux-x86_64.sh",
         "sha256": "e42029c02754fa82a738437ec855a00d41eb00172d61a9b5b790fceb2dee8d33"
@@ -61,6 +66,7 @@
       "commit": "580ba5b5aeb9c1d21c952ab5e4ce896f2374d0a8",
       "repo": "https://github.com/mw00/project-maya",
       "recipe": "recipes/maya-v1.2.48-ds4",
+      "native_thinking_budget": true,
       "requires": {"compute_cap_min": "7.5"}
     }
   },
@@ -254,10 +260,10 @@
         {"repo": "peasantsmith/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF", "revision": "77b6990f864d6be50f7f81b60634a82dde1594b8", "path": "Maya-S/NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf", "size": 38628042176, "sha256": "72fc45471a23d6ff9d7304a3f76f75dcf0daf467035b008d39fb2adc474fdd86"}
       ],
       "steps": [
-        {"node": "head", "session": "maya", "script": "recipes/maya-v2.0.3-single/scripts/run_maya_serve.sh", "wait_port": 8080,
+        {"node": "head", "session": "maya", "script": "recipes/maya-v2-single/scripts/run_maya_serve.sh", "wait_port": 8080,
          "env": {"MAYA_INSTALLER": "{deploy}/mayaengine-v2.0.3/maya-engine-2.0.3-linux-x86_64.sh", "MAYA_DATA_DIR": "{deploy}/maya-data-v2.0.3", "MAYA_BIN": "{home}/.local/bin/maya", "MODEL_PATH": "{deploy}/models/NemoChonk-Nano-95B-A7B-Preview-Maya-GGUF/Maya-S/NemoChonk-Nano-95B-A7B-Preview-Maya-S-IQ2_M.gguf", "MAYA_DRAFTING": "off"}}
       ],
-      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more."]
+      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more.", "v2.0.3 known limit: Mistral 5 Nano Q8 KV cache is planned for v2.0.4 (use f16/f32); single-card Blackwell still prefers Basalt v0.12.0."]
     },
     {
       "id": "maya2-hy4-xs",
@@ -275,10 +281,10 @@
         {"repo": "peasantsmith/Hy4.1-Flash-Maya-GGUF", "revision": "df77c58b2862a40437eb44c5d172c92ec2051ce7", "path": "Maya-XS/Hy4.1-Flash-Maya-XS-IQ2_XXS-00002-of-00002.gguf", "size": 63360616160, "sha256": "c05b98537a3753f2084b158a028435f0df41edf52452a21344790a17868def88"}
       ],
       "steps": [
-        {"node": "head", "session": "maya", "script": "recipes/maya-v2.0.3-single/scripts/run_maya_serve.sh", "wait_port": 8080,
+        {"node": "head", "session": "maya", "script": "recipes/maya-v2-single/scripts/run_maya_serve.sh", "wait_port": 8080,
          "env": {"MAYA_INSTALLER": "{deploy}/mayaengine-v2.0.3/maya-engine-2.0.3-linux-x86_64.sh", "MAYA_DATA_DIR": "{deploy}/maya-data-v2.0.3", "MAYA_BIN": "{home}/.local/bin/maya", "MODEL_PATH": "{deploy}/models/Hy4.1-Flash-Maya-GGUF/Maya-XS/Hy4.1-Flash-Maya-XS-IQ2_XXS-00001-of-00002.gguf", "MAYA_DRAFTING": "off"}}
       ],
-      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more."]
+      "notes": ["max_tokens defaults to 256 and has no server flag: every client must send max_tokens of 16384 or more.", "v2.0.3 known limit: Hy4.1-Flash decode catch-up is planned for v2.0.4; single-card Blackwell still prefers Basalt v0.12.0."]
     },
     {
       "id": "maya-ds4-dual",

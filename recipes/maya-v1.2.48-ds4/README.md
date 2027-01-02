@@ -1,8 +1,12 @@
 # Maya v1.2.48 dual-GPU DS4-1214 (Maya-XS)
 
 One model, DeepSeek-V4.1-Flash-1214, split layer-wise across two PCs over Maya's native TCP link:
-128K context, 16K output, 4K thinking budget and DSpark drafting. **Text only**, see below.
+128K context, 16K output, 4K native thinking budget and DSpark drafting. **Text only**, see below.
 Catalog id `maya-ds4-dual`.
+
+Upstream MayaEngine `v2.0.3` multi-GPU is single-host tensor-parallel only (no cross-host TCP layer
+split), so dual-PC Maya stays locked to `v1.2.48` (`580ba5b`) and recommends **only**
+`DeepSeek-V4.1-Flash-1214 (Maya-XS)`.
 
 Step-by-step commands with success criteria are in [AGENT_DEPLOY.md](../../AGENT_DEPLOY.md).
 
@@ -48,18 +52,38 @@ The scripts here are a cleaned-up version of those and still need a fresh run on
 
 ## Tuning playbook
 
-Change one knob at a time, in `profile.toml` only (`context`, `output` and `thinking_budget` on the
-endpoint, the rest in the step `env` tables). The start values are conservative for 12 GB cards.
+Change one knob at a time, in `profile.toml` only (`context`, `output`, `thinking_budget`, and
+optional `reasoning_effort` on the endpoint; the rest in the step `env` tables). The start values
+are conservative for 12 GB cards.
 
 | Knob | Start (front / back) | Direction and cost | Turned too far when |
 | --- | --- | --- | --- |
 | `context` | 131072 (floor 65536) | longer history; more KV, fewer experts in VRAM | out of memory at load, slower decode |
-| `thinking_budget` | 4096 | longer reasoning before the answer | answers cut off by `output`, long wait for the first word |
+| `thinking_budget` (`THINKING_BUDGET`) | 4096 (`0` = uncapped) | hard token cap for native thinking truncation; smooth close at next sentence end | answers cut off by `output`, or reasoning stops too early |
+| `reasoning_effort` (`REASONING_EFFORT`) | unset | soft prompt hint (`none`/`low`/`medium`/`high` or `1..100`, integer written as JSON number) | `> 100` is rejected; use `thinking_budget` for token caps |
 | `MAYA_SSD_CACHE` | 44 / 22 GB | more experts in RAM, fewer SSD reads | `free -h` near zero, swap (`vmstat 1` si/so), process killed |
 | `MAYA_SPLIT` (both steps) | 25 | higher puts more layers on the front card | that card runs out of VRAM at load |
 | `MAYA_DS4_RESIDENT_SKIP_W`, `MAYA_DS4_DISK_SKIP_W` | 0.04 / 0.08 | higher skips more low-weight experts: faster, less exact; 0 is off | worse answers on the same prompts |
 | `MAYA_DS4_SKIP_KEEP_MIN` | 4 | experts always kept when skipping; lower is faster | worse answers |
 | `MAYA_DSPARK` (both steps) | `on` | drafting; `off` saves memory | decode is not faster with it on |
+
+### Native thinking truncation (DS4)
+
+On DeepSeek-V4.1-Flash, `reasoning_effort` is **only a prompt-level soft hint** (for example,
+`"low"` maps to ~50 of 100 in `ds41_encoding.py` and will **not** hard-brake runaway thinking).
+Real hard truncation comes from `thinking_budget`: once reasoning reaches the budget, the engine
+smoothly closes the thinking block at the next sentence boundary and transitions into the answer
+(compatible with DSpark). Setting `THINKING_BUDGET=0` (or empty) writes `"thinking_budget": 0` to
+`ds4_front.json`, disabling server-side truncation.
+
+Per-request override reference tiers (pass in the `/v1/chat/completions` JSON body, no external MCP
+or SSE proxy needed):
+
+| Scenario | Per-request `reasoning_effort` | Per-request `thinking_budget` | Behavior |
+| --- | --- | --- | --- |
+| Quick code edits / summarization | `"none"` | (omitted) | 0 thinking, direct output |
+| Daily Build coding | `15`–`20` | `1500`–`2048` | Concise reasoning, hard-capped before runaway loops |
+| Plan / complex debugging | `"high"` | `8192` (or `0` uncapped) | Deep reasoning with generous or uncapped budget |
 
 Watch: `logs/front-*.log` and `back-*.log`, `nvidia-smi`, `free -h`, `vmstat 1`, and tokens per
 second in the responses.

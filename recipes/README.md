@@ -9,7 +9,7 @@ through `agent/plan.py`.
 | [basalt](basalt/README.md) | Basalt v0.12.0 | one PC, Blackwell | Qwen4, Mistral 5 Nano, Hy4.1-Flash |
 | [strata](strata/README.md) | Strata v0.2.47 / PolyStrata v0.2.20-poly.14 | one PC | Qwen4, Mistral 5 Nano, Muse-Glimmer |
 | [strata/rpc-llamacpp](strata/rpc-llamacpp/README.md) | llama.cpp b13800 RPC | two PCs | Muse-Glimmer |
-| [maya-v2.0.3-single](maya-v2.0.3-single/README.md) | MayaEngine v2.0.3 | one PC | Mistral 5 Nano, Hy4.1-Flash |
+| [maya-v2-single](maya-v2-single/README.md) | MayaEngine v2.0.3 | one PC | Mistral 5 Nano, Hy4.1-Flash |
 | [maya-v1.2.48-ds4](maya-v1.2.48-ds4/README.md) | Project Maya v1.2.48 | two PCs | DeepSeek-V4.1-Flash-1214 |
 
 `_common/` holds the shell helpers and the JSON merge tool the launchers share.

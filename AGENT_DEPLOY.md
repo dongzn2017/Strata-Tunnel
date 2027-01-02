@@ -21,11 +21,16 @@ fails, stop and say what failed.
 - A plan with `"tested": "none"`, or `TODO(verify-on-host)` in a recipe, means it has never been run
   on real hardware. Tell the user before relying on it.
 
-## Floor
+## Floor & thinking policy
 
-Context at least **64K** (128K or 256K when memory allows), output at least **16K**, thinking budget
-at least **4K**. Start conservative so the first launch works, then tune.
-`profiles.py check` enforces the floor.
+- Context at least **64K** (128K or 256K when memory allows), output at least **16K**.
+  `profiles.py check` enforces the floor.
+- **Native thinking truncation (Maya only — no external MCP or SSE proxy):**
+  - **Project Maya (`maya-ds4` v1.2.48 and `mayaengine` v2.0.3)**: enable native hard truncation
+    (`thinking_budget = 4096` baseline; `0` or omitted = uncapped; optional `reasoning_effort`).
+  - **Basalt / Strata / PolyStrata / `llama.cpp`**: **never** truncate thinking; omit
+    `thinking_budget` and keep free thinking.
+- Start conservative so the first launch works, then tune.
 
 ## 1. Probe (read only)
 
@@ -53,7 +58,7 @@ Show the user the `plans` (the first is recommended) with their `warnings`, and 
 | `basalt-*` | [recipes/basalt](recipes/basalt/README.md) |
 | `polystrata-*`, `strata-*` | [recipes/strata](recipes/strata/README.md) |
 | `llamacpp-rpc-*` | [recipes/strata/rpc-llamacpp](recipes/strata/rpc-llamacpp/README.md) |
-| `maya2-*` | [recipes/maya-v2.0.3-single](recipes/maya-v2.0.3-single/README.md) |
+| `maya2-*` | [recipes/maya-v2-single](recipes/maya-v2-single/README.md) |
 | `maya-ds4-dual` | [recipes/maya-v1.2.48-ds4](recipes/maya-v1.2.48-ds4/README.md) |
 | `dual-agent:<primary>+<subagent>` | the two recipes of those ids |
 
@@ -106,7 +111,7 @@ eval "$(python3 agent/profiles.py env profile.toml --step N)"
 | basalt | `recipes/basalt/scripts/setup_basalt.sh` |
 | strata | `recipes/strata/scripts/setup_strata.sh` (also downloads the model) |
 | rpc-llamacpp | `recipes/strata/rpc-llamacpp/scripts/build_llamacpp.sh`, on both PCs |
-| maya v2.0.3 | `recipes/maya-v2.0.3-single/scripts/install_maya.sh` |
+| maya v2.0.3 | `recipes/maya-v2-single/scripts/install_maya.sh` |
 | DS4 | see below |
 
 **DS4**, in `recipes/maya-v1.2.48-ds4/`: `scripts/preflight.sh front` and `back` (last line
@@ -156,7 +161,8 @@ recipe README has its own table; the common knobs:
 | Knob | Turning it up | Costs | Turned too far when |
 | --- | --- | --- | --- |
 | `context` | longer history | KV memory, fewer experts on the GPU | load fails with out of memory, or decode slows |
-| `thinking_budget` | longer reasoning | time to first answer, output room | answers cut off, long silent start |
+| `thinking_budget` (Maya only) | longer reasoning (`0` = uncapped) | time to first answer, output room | answers cut off, long silent start |
+| `reasoning_effort` (Maya DS4) | soft prompt hint (`none`/`low`/`medium`/`high`/`1..100`) | does not hard-brake DS4 on its own | `> 100` rejected; pair with `thinking_budget` |
 | SSD expert cache (`MAYA_SSD_CACHE`) | fewer SSD reads | RAM | `free -h` near zero, swapping, process killed |
 | split point (`MAYA_SPLIT`, `LLAMA_TENSOR_SPLIT`) | more work on that GPU | its VRAM | that card is full while the other is not |
 | KV quantisation (`*_KV`) | fewer bits save VRAM | precision | worse answers in long sessions |

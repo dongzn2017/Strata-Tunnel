@@ -33,10 +33,13 @@ PRIVATE = {
     "private IPv4": r"\b(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2})\b",
     "personal home path": r"/home/(?!user\b)[a-z_][a-z0-9_-]+|[A-Za-z]:\\+Users\\+(?!<)\w+",
     "local mount or work path": r"/mnt/[a-z0-9]+|[A-Za-z]:\\+Work\\",
+    "personal host or username": r"\b(?:VicBox|vic5070)\b",
     "token or key": r"\b(?:hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,})|-----BEGIN [A-Z ]*PRIVATE KEY",
 }
 # Variables a launcher reads; cleared so the machine running the tests cannot change the result.
-OURS = re.compile(r"^(ST_|MAYA_|STRATA_|BASALT_|LLAMA_|RPC_|DS4_|MODEL_|MMPROJ_|CUDA_ARCH|PYTHON_BIN|BIND_HOST|API_KEY_FILE)")
+OURS = re.compile(
+    r"^(ST_|MAYA_|STRATA_|BASALT_|LLAMA_|RPC_|DS4_|MODEL_|MMPROJ_|CUDA_ARCH|PYTHON_BIN|BIND_HOST|API_KEY_FILE|THINKING_BUDGET|REASONING_EFFORT)"
+)
 
 
 def repo_files() -> list[pathlib.Path]:
@@ -336,7 +339,16 @@ class TestCatalog(unittest.TestCase):
         self.assertEqual(models({"maya-ds4"}, "single"), set())
         self.assertEqual(CATALOG["engines"]["maya-ds4"]["version"], "v1.2.48")
         self.assertEqual(CATALOG["engines"]["mayaengine"]["version"], "v2.0.3")
+        self.assertEqual(CATALOG["engines"]["mayaengine"]["recipe"], "recipes/maya-v2-single")
         self.assertNotRegex(json.dumps(CATALOG).lower(), "glm|venus")
+        for key, engine in CATALOG["engines"].items():
+            self.assertEqual(engine["native_thinking_budget"], key in ("maya-ds4", "mayaengine"), key)
+        for path in repo_files():
+            if path == pathlib.Path(__file__).resolve():
+                continue
+            text = text_of(path)
+            if text is not None:
+                self.assertNotIn("maya-v2.0.3-single", text, str(path.relative_to(ROOT)))
 
     def test_setup_scripts_pin_what_the_catalog_pins(self):
         engines = CATALOG["engines"]
@@ -353,7 +365,7 @@ class TestCatalog(unittest.TestCase):
         self.assertIn(f'MAYA_TAG="{ds4["version"]}"\nMAYA_COMMIT="{ds4["commit"]}"\n',
                       script("recipes/maya-v1.2.48-ds4/scripts/common.sh"))
         self.assertIn(f"SHA256={engines['mayaengine']['asset']['sha256']}\n",
-                      script("recipes/maya-v2.0.3-single/scripts/install_maya.sh"))
+                      script("recipes/maya-v2-single/scripts/install_maya.sh"))
 
     def test_choices_meet_the_floor_and_their_env_is_read(self):
         floor = CATALOG["floor"]
@@ -456,6 +468,7 @@ class TestPlanner(unittest.TestCase):
 class TestProfile(unittest.TestCase):
     def test_every_recommendation_writes_a_valid_round_tripping_profile(self):
         big = machine(mib=32607, cap="12.0", ram=127.0)
+        choices = {c["id"]: c for c in CATALOG["choices"]}
         for probes in ([BOX_3060], [BOX_3090], [BOX_5070], [big], [BOX_5070, BACK_3060], [big, BACK_3060]):
             result = plan.recommend(probes)
             self.assertTrue(result["plans"])
@@ -464,6 +477,11 @@ class TestProfile(unittest.TestCase):
                 self.assertEqual(profiles.validate(data, allow_placeholders=True), [], item["id"])
                 self.assertEqual(tomllib.loads(profiles.dumps(data)), data, item["id"])
                 profile = only_profile(data)
+                for svc, ep in zip(item["services"], profile["endpoints"]):
+                    is_maya = CATALOG["engines"][choices[svc["choice"]]["engine"]]["native_thinking_budget"]
+                    self.assertEqual("thinking_budget" in ep, is_maya, (item["id"], svc["choice"]))
+                    if is_maya:
+                        self.assertEqual(ep["thinking_budget"], 4096)
                 for number, step in enumerate(profile["steps"]):
                     self.assertEqual(profiles.step_env(profile, number)["ST_PORT"], str(step["wait_port"]))
 
@@ -512,9 +530,19 @@ class TestProfile(unittest.TestCase):
 
         self.assertIn("context", errors(lambda p: p["endpoints"][0].update(context=32768)))
         self.assertIn("output", errors(lambda p: p["endpoints"][0].update(output=4096)))
-        self.assertIn("thinking_budget", errors(lambda p: p["endpoints"][1].update(thinking_budget=1024)))
+        self.assertEqual(errors(lambda p: p["endpoints"][0].update(thinking_budget=0)), "")
+        self.assertEqual(errors(lambda p: p["endpoints"][0].update(thinking_budget=2048)), "")
+        self.assertIn("thinking_budget", errors(lambda p: p["endpoints"][1].update(thinking_budget=-1)))
+        self.assertIn("thinking_budget", errors(lambda p: p["endpoints"][1].update(thinking_budget=32768)))
+        self.assertEqual(errors(lambda p: p["endpoints"][0].update(reasoning_effort="none")), "")
+        self.assertEqual(errors(lambda p: p["endpoints"][0].update(reasoning_effort=15)), "")
+        self.assertIn("reasoning_effort", errors(lambda p: p["endpoints"][0].update(reasoning_effort=0)))
+        self.assertIn("reasoning_effort", errors(lambda p: p["endpoints"][0].update(reasoning_effort=101)))
+        self.assertIn("reasoning_effort", errors(lambda p: p["endpoints"][0].update(reasoning_effort=4096)))
+        self.assertIn("reasoning_effort", errors(lambda p: p["endpoints"][0].update(reasoning_effort="ultra")))
         self.assertIn("different ports", errors(lambda p: p["endpoints"][1].update(base_url="http://127.0.0.1:8080")))
         self.assertIn("ST_CONTEXT", errors(lambda p: p["steps"][0]["env"].update(ST_CONTEXT="1")))
+        self.assertIn("ST_REASONING_EFFORT", errors(lambda p: p["steps"][0]["env"].update(ST_REASONING_EFFORT="low")))
         self.assertIn("one endpoint per role", errors(lambda p: p["endpoints"].pop()))
         self.assertIn("waits on port", errors(lambda p: p["steps"][0].update(wait_port=9000)))
 
@@ -617,9 +645,13 @@ class TestLaunchers(unittest.TestCase):
         env = {**self.env_of([BOX_5070], "basalt-qwen4"), "BASALT_HOME": (self.dir / "basalt").as_posix(),
                "MODEL_PATH": self.file("m.basalt")}
         script = "recipes/basalt/scripts/run_basalt.sh"
-        self.check(self.args_of(script, env), {
+        args = self.args_of(script, env)
+        self.check(args, {
             "--alias": "qwen4-35b-a3b", "--host": "127.0.0.1", "--port": "8080", "--max-context": "131072",
-            "--reasoning-budget-tokens": "4096", "--kv": "nvfp4", "--vram-reserve-mib": "544"})
+            "--kv": "nvfp4", "--vram-reserve-mib": "544"})
+        # Non-Maya engines keep free thinking: never inject thinking truncation.
+        self.assertNotIn("--reasoning-budget-tokens", args)
+        self.assertIn("--media-cache", self.args_of(script, {**env, "BASALT_MEDIA_CACHE": "on"}))
         lan = {**env, "BIND_HOST": "0.0.0.0"}
         refused = self.launch(script, lan)
         self.assertNotEqual(refused.returncode, 0)
@@ -633,7 +665,8 @@ class TestLaunchers(unittest.TestCase):
     def test_strata_renders_a_copy(self):
         self.file("poly/terminal/serve/server.py", "import os, sys\nfor a in sys.argv[1:]: print('ARG', a)\n"
                                                   "print('KEY', os.environ.get('STRATA_API_KEY', ''))\n")
-        base_text = json.dumps({"exe": "e", "args": ["--model", "m", "--max-context", "4096", "--kv", "f16"]})
+        base_text = json.dumps({"exe": "e", "args": ["--model", "m", "--max-context", "4096", "--kv", "f16"],
+                                "reasoning_budget_tokens": 2048})
         base = pathlib.Path(self.file("poly/terminal/strata-q.json", base_text))
         env = {**self.env_of([BOX_3060], "polystrata-qwen4"), "STRATA_HOME": (self.dir / "poly").as_posix(),
                "PYTHON_BIN": pathlib.Path(sys.executable).as_posix()}
@@ -642,7 +675,9 @@ class TestLaunchers(unittest.TestCase):
         rendered = json.loads(base.with_name("strata-q.st.json").read_text(encoding="utf-8"))
         self.assertEqual(rendered["args"], ["--model", "m", "--max-context", "131072", "--kv", "q8_0",
                                             "--vram-reserve-mib", "768"])
-        self.assertEqual((rendered["model_name"], rendered["reasoning_budget_tokens"]), ("qwen4-35b-a3b", 4096))
+        self.assertEqual(rendered["model_name"], "qwen4-35b-a3b")
+        # Non-Maya engines keep free thinking: never inject reasoning_budget_tokens.
+        self.assertNotIn("reasoning_budget_tokens", rendered)
         shared = json.loads(base.with_name("strata-q.st.shared-settings.json").read_text(encoding="utf-8"))
         self.assertEqual(shared["max_tokens"], 16384)
         self.assertEqual(base.read_text(encoding="utf-8"), base_text)
@@ -661,9 +696,14 @@ class TestLaunchers(unittest.TestCase):
         front = {**self.env_of(pair, "llamacpp-rpc-muse", 1), "LLAMA_HOME": home, "MODEL_PATH": self.file("m.gguf"),
                  "LLAMA_RPC": "192.0.2.2:50052"}
         front_script = "recipes/strata/rpc-llamacpp/scripts/run_llama_front.sh"
-        self.check(self.args_of(front_script, front), {
-            "--alias": "muse-glimmer-1.5-30b", "-c": "65536", "-n": "16384", "--reasoning-budget": "4096",
+        args = self.args_of(front_script, front)
+        self.check(args, {
+            "--alias": "muse-glimmer-1.5-30b", "-c": "65536", "-n": "16384",
             "--rpc": "192.0.2.2:50052", "-ctk": "q8_0", "--port": "8080", "-np": "1"})
+        # Non-Maya engines keep free thinking: never inject --reasoning-budget.
+        self.assertNotIn("--reasoning-budget", args)
+        draft_args = self.args_of(front_script, {**front, "LLAMA_DRAFT_MAX": "8", "LLAMA_DEVICE_DRAFT": "CUDA0"})
+        self.check(draft_args, {"--draft-max": "8", "--device-draft": "CUDA0"})
         lan = {**front, "BIND_HOST": "0.0.0.0"}
         self.assertIn("LLAMA_API_KEY", self.launch(front_script, lan).stderr)
         keyed = {**lan, "API_KEY_FILE": self.file("api.key", "b" * 24 + "\n")}
@@ -677,13 +717,20 @@ class TestLaunchers(unittest.TestCase):
         env = {**self.env_of([BOX_5070], "maya2-nemochonk-s"), "MAYA_BIN": self.stub("maya"),
                "MAYA_DATA_DIR": (self.dir / "data").as_posix(), "MODEL_PATH": self.file("m.gguf"),
                "PYTHON_BIN": pathlib.Path(sys.executable).as_posix()}
-        script = "recipes/maya-v2.0.3-single/scripts/run_maya_serve.sh"
+        script = "recipes/maya-v2-single/scripts/run_maya_serve.sh"
         args = self.args_of(script, env)
         self.check(args, {"--model": "nemochonk", "--max-context": "65536", "--port": "8080", "--drafting": "off"})
         self.assertNotIn("--kv", args)      # nemochonk rejects q8
         self.assertNotIn("--config", args)
-        saved = json.loads((self.dir / "data/config/server_settings.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved["thinking_budget"], 4096)
+        settings_path = self.dir / "data/config/server_settings.json"
+        self.assertEqual(json.loads(settings_path.read_text(encoding="utf-8"))["thinking_budget"], 4096)
+        # THINKING_BUDGET=0 disables server-side truncation; THINKING_BUDGET=2048 overrides default when ST_* unset.
+        no_st = {k: v for k, v in env.items() if k != "ST_THINKING_BUDGET"}
+        self.args_of(script, {**no_st, "THINKING_BUDGET": "0"})
+        self.assertEqual(json.loads(settings_path.read_text(encoding="utf-8"))["thinking_budget"], 0)
+        self.args_of(script, {**no_st, "THINKING_BUDGET": "2048"})
+        self.assertEqual(json.loads(settings_path.read_text(encoding="utf-8"))["thinking_budget"], 2048)
+        self.assertNotEqual(self.launch(script, {**no_st, "THINKING_BUDGET": "-1"}).returncode, 0)
         self.check(self.args_of(script, {**env, "MAYA_KV": "f16"}), {"--kv": "f16"})
         lan = {**env, "BIND_HOST": "0.0.0.0"}
         self.assertIn("MAYA_API_KEY", self.launch(script, lan).stderr)
@@ -720,6 +767,7 @@ class TestLaunchers(unittest.TestCase):
         config = json.loads((self.dir / "maya/ds4_front.json").read_text(encoding="utf-8"))
         self.check(config["args"], {"--max-context": "131072", "--ssd-cache": "44"})
         self.assertEqual((config["model_name"], config["thinking_budget"]), ("ds4-1214-maya-xs", 4096))
+        self.assertNotIn("reasoning_effort", config)
         shared = json.loads((self.dir / "maya/ds4_front.shared-settings.json").read_text(encoding="utf-8"))
         self.assertEqual(shared["max_tokens"], 16384)
         self.assertIn("pictures are not read", self.launch(script, {**env, "ST_VISION": "on"}).stderr)
@@ -727,6 +775,54 @@ class TestLaunchers(unittest.TestCase):
         self.assertIn("MAYA_API_KEY", self.launch(script, lan).stderr)
         keyed = {**lan, "API_KEY_FILE": self.file("api.key", "d" * 24 + "\n")}
         self.check(self.args_of(script, keyed), {"--host": "0.0.0.0"})
+
+    def test_ds4_front_thinking_budget_and_reasoning_effort(self):
+        self.file("models/maya-ds4/ds4.txt")
+        (self.dir / "maya").mkdir()
+        real = pathlib.Path(sys.executable).as_posix()
+        python = self.file("python", "#!/usr/bin/env bash\ncase \"$1\" in\n  -c) exit 0 ;;\n"
+                           "  -u) printf 'ARG %s\\n' \"$@\" ;;\n  *) exec \"" + real + "\" \"$@\" ;;\nesac\n")
+        base = {k: v for k, v in self.ds4_env(1).items() if k not in ("ST_THINKING_BUDGET", "ST_REASONING_EFFORT")}
+        base.update(MODEL_DIR=(self.dir / "models").as_posix(), PYTHON_BIN=python)
+        script = "recipes/maya-v1.2.48-ds4/scripts/run_ds4_front_serve.sh"
+        cfg_path = self.dir / "maya/ds4_front.json"
+
+        # Case 1: THINKING_BUDGET=2048 + REASONING_EFFORT=15 (written as JSON integers).
+        self.args_of(script, {**base, "THINKING_BUDGET": "2048", "REASONING_EFFORT": "15"})
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertIs(type(cfg["thinking_budget"]), int)
+        self.assertEqual(cfg["thinking_budget"], 2048)
+        self.assertIs(type(cfg["reasoning_effort"]), int)
+        self.assertEqual(cfg["reasoning_effort"], 15)
+
+        # Case 2: REASONING_EFFORT=none (written as JSON string).
+        self.args_of(script, {**base, "REASONING_EFFORT": "none"})
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertIs(type(cfg["reasoning_effort"]), str)
+        self.assertEqual(cfg["reasoning_effort"], "none")
+        self.assertEqual(cfg["thinking_budget"], 4096)
+
+        # Case 3: THINKING_BUDGET=0 (and empty string) explicitly writes 0 (uncapped in v1.2.48).
+        for zero in ("0", ""):
+            self.args_of(script, {**base, "THINKING_BUDGET": zero})
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(cfg["thinking_budget"], 0)
+            self.assertNotIn("reasoning_effort", cfg)
+
+        # Case 4: Invalid values rejected before launch.
+        for bad_effort in ("4096", "0", "101", "ultra", "-5"):
+            run = self.launch(script, {**base, "REASONING_EFFORT": bad_effort})
+            self.assertNotEqual(run.returncode, 0, bad_effort)
+            self.assertIn("REASONING_EFFORT", run.stderr, bad_effort)
+        bad_budget = self.launch(script, {**base, "THINKING_BUDGET": "-10"})
+        self.assertNotEqual(bad_budget.returncode, 0)
+        self.assertIn("THINKING_BUDGET", bad_budget.stderr)
+
+        # Profile-injected ST_* values override shell THINKING_BUDGET / REASONING_EFFORT.
+        self.args_of(script, {**base, "THINKING_BUDGET": "2048", "ST_THINKING_BUDGET": "8192",
+                              "REASONING_EFFORT": "15", "ST_REASONING_EFFORT": "high"})
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual((cfg["thinking_budget"], cfg["reasoning_effort"]), (8192, "high"))
 
     def from_config(self, recipe: str, script: str, overrides: dict, injected: dict) -> list[str]:
         """Source config.example.env, point it at stubs, then launch as a manual start would."""
@@ -756,10 +852,19 @@ class TestLaunchers(unittest.TestCase):
         self.stub("llama/build/bin/llama-server")
         self.stub("llama/build/bin/ggml-rpc-server")
         llama = {"LLAMA_HOME": (self.dir / "llama").as_posix(), "MODEL_PATH": self.file("m.gguf")}
-        self.check(self.from_config("recipes/strata/rpc-llamacpp", "scripts/run_llama_front.sh", llama, {}),
-                   {"-c": "65536", "-n": "16384", "--rpc": "192.0.2.2:50052", "-ctk": "q8_0"})
+        llama_args = self.from_config("recipes/strata/rpc-llamacpp", "scripts/run_llama_front.sh", llama, {})
+        self.check(llama_args, {"-c": "65536", "-n": "16384", "--rpc": "192.0.2.2:50052", "-ctk": "q8_0"})
+        self.assertNotIn("--reasoning-budget", llama_args)
         self.check(self.from_config("recipes/strata/rpc-llamacpp", "scripts/run_rpc_back.sh", llama, {}),
                    {"-H": "192.0.2.2", "-p": "50052"})
+
+        maya = {"MAYA_BIN": self.stub("maya"), "MAYA_DATA_DIR": (self.dir / "maya2-data").as_posix(),
+                "MODEL_PATH": self.file("m2.gguf"), "PYTHON_BIN": pathlib.Path(sys.executable).as_posix()}
+        self.check(self.from_config("recipes/maya-v2-single", "scripts/run_maya_serve.sh", maya,
+                                    {"ST_CONTEXT": "131072", "ST_THINKING_BUDGET": "0"}),
+                   {"--model": "nemochonk", "--max-context": "131072", "--host": "127.0.0.1"})
+        saved = json.loads((self.dir / "maya2-data/config/server_settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["thinking_budget"], 0)
 
 
 class TestStage(unittest.TestCase):
